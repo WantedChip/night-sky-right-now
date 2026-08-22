@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Night Sky Right Now — a live stargazing instrument HUD with sky chart, sun and moon phases, ISS tracker, space weather, sky clarity and meteor shower countdowns.">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0b0e14">
+  <title>Night Sky Right Now — Live Stargazing Instrument</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2024%2024'%3E%3Ccircle%20cx='12'%20cy='12'%20r='5'%20fill='%23f3c969'/%3E%3Ccircle%20cx='12'%20cy='12'%20r='9.5'%20fill='none'%20stroke='%232a334a'%20stroke-width='2'/%3E%3C/svg%3E">
+  <link rel="preload" as="font" type="font/woff2" href="./fonts/cabinet-grotesk-700.woff2" crossorigin>
+  <link rel="preload" as="font" type="font/woff2" href="./fonts/general-sans-400.woff2" crossorigin>
+  <link rel="preload" as="font" type="font/woff2" href="./fonts/jetbrains-mono-variable.woff2" crossorigin>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to sky dashboard</a>
+
+  <header class="app-header">
+    <div class="container app-header-inner">
+      <h1 class="brand-heading">
+        <a class="brand" href="/" aria-current="page">
+          <svg class="icon brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="M12 3v3M12 18v3M3 12h3M18 12h3"></path>
+            <path d="M12 7l3 8-3-2.4L9 15z"></path>
+          </svg>
+          <span class="brand-name">Night Sky <span class="brand-sub">Right Now</span></span>
+        </a>
+      </h1>
+      <div class="header-actions">
+        <button type="button" id="location-chip" class="btn chip" aria-haspopup="dialog" aria-controls="location-dialog" aria-expanded="false" disabled>
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M12 21c-4.2-4-6.5-7.4-6.5-10.4a6.5 6.5 0 0 1 13 0C18.5 13.6 16.2 17 12 21Z"></path>
+            <circle cx="12" cy="10.5" r="2.3"></circle>
+          </svg>
+          <span class="chip-label" id="location-chip-label">Set observer location</span>
+        </button>
+        <button type="button" id="scotopic-toggle" class="btn" aria-pressed="false" disabled>
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12Z"></path>
+            <circle cx="12" cy="12" r="3"></circle>
+          </svg>
+          [ 👁️ Red Vision ]
+        </button>
+        <button type="button" id="look-up-trigger" class="btn mobile-only" aria-pressed="false" disabled>
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="m14.8 9.2-1.7 5-5 1.7 1.7-5z"></path>
+          </svg>
+          [ 🧭 Look Up ]
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="app-main" tabindex="-1">
+    <noscript>
+      <p class="container empty-note">JavaScript is required for live sky computation. Static instrument shell is shown.</p>
+    </noscript>
+
+    <div class="container dashboard-grid">
+
+      <section id="sky-view-container" class="sky-panel" aria-labelledby="sky-view-title">
+        <div class="panel-head">
+          <h2 id="sky-view-title" class="section-title">Sky View</h2>
+          <span class="hud-tag" id="sky-status-tag">[ Standby ]</span>
+        </div>
+
+        <div class="skyview-frame">
+          <canvas id="sky-canvas" width="1280" height="960" role="img" aria-label="Interactive polar sky view chart. Celestial bodies above your horizon are plotted by azimuth and altitude; use the Visible Tonight list below for keyboard access.">
+            <p>Your browser does not support the HTML5 canvas. Use the Visible Tonight list below to browse celestial bodies.</p>
+          </canvas>
+        </div>
+
+        <div id="time-scrubber-dock" class="scrubber-dock">
+          <label class="sr-only" for="time-offset">Observation time offset in minutes from now</label>
+          <span class="hud-tag" aria-hidden="true">[ Time ]</span>
+          <input type="range" id="time-offset" class="scrubber-slider" min="-720" max="1440" step="15" value="0" disabled>
+          <output id="time-readout" class="telemetry-normal" for="time-offset">NOW</output>
+          <div id="time-presets" class="presets" role="group" aria-label="Quick time presets">
+            <button type="button" class="btn btn-sm" data-preset="sunset" disabled>Sunset</button>
+            <button type="button" class="btn btn-sm" data-preset="midnight" disabled>Midnight</button>
+            <button type="button" class="btn btn-sm" data-preset="dawn" disabled>Dawn</button>
+            <button type="button" class="btn btn-sm" data-preset="peak" disabled>Peak Darkness</button>
+          </div>
+          <button type="button" id="reset-time" class="btn btn-sm" hidden>Reset to Now</button>
+        </div>
+
+        <div id="reticle-controls" class="reticle-controls" role="group" aria-label="Cardinal heading controls">
+          <button type="button" class="btn reticle-btn" data-heading="north" aria-label="Face north" disabled>N</button>
+          <button type="button" class="btn reticle-btn" data-heading="east" aria-label="Face east" disabled>E</button>
+          <button type="button" class="btn reticle-btn" data-heading="south" aria-label="Face south" disabled>S</button>
+          <button type="button" class="btn reticle-btn" data-heading="west" aria-label="Face west" disabled>W</button>
+          <button type="button" id="reset-view" class="btn reticle-btn-wide" disabled>
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <circle cx="12" cy="12" r="7"></circle>
+              <path d="M12 2v4M12 18v4M2 12h4M18 12h4"></path>
+            </svg>
+            <span class="sr-only">Center reticle at zenith</span>
+            <span aria-hidden="true">Reset View</span>
+          </button>
+        </div>
+      </section>
+
+      <aside id="telemetry-stack" class="telemetry-stack" aria-label="Live telemetry panels">
+
+        <article class="card card--hoverable" id="card-stargaze-score" aria-labelledby="stargaze-score-title">
+          <header class="card-header">
+            <h2 class="card-title" id="stargaze-score-title">Stargaze Score</h2>
+            <span class="hud-tag">[ Tonight ]</span>
+          </header>
+          <div class="card-body">
+            <p class="score-hero" aria-live="off">—<span class="sr-only"> score pending location setup</span></p>
+            <p class="plain-line" id="score-plain">Set your location to compute tonight's viewing conditions.</p>
+            <p class="telemetry-normal telemetry-strip" id="score-strip">MOON — · TWILIGHT — · CLOUDS —</p>
+          </div>
+        </article>
+
+        <article class="card card--hoverable" id="card-sun-moon" aria-labelledby="sun-moon-title">
+          <header class="card-header">
+            <h2 class="card-title" id="sun-moon-title">Sun &amp; Moon</h2>
+            <span class="hud-tag">[ Solar · Lunar ]</span>
+          </header>
+          <div class="card-body">
+            <dl class="kv-list">
+              <dt>Sunrise</dt><dd class="telemetry" id="sunrise-value">—</dd>
+              <dt>Sunset</dt><dd class="telemetry" id="sunset-value">—</dd>
+              <dt>Moonrise</dt><dd class="telemetry" id="moonrise-value">—</dd>
+              <dt>Illumination</dt><dd class="telemetry" id="moon-illum-value">—</dd>
+            </dl>
+            <p class="plain-line" id="moon-plain">Moon phase information appears once your location is set.</p>
+            <p class="telemetry-normal telemetry-strip" id="moon-phase-strip">PHASE — · ALT —</p>
+          </div>
+        </article>
+
+        <article class="card card--hoverable" id="card-iss-tracker" aria-labelledby="iss-title">
+          <header class="card-header">
+            <h2 class="card-title" id="iss-title">ISS Live Tracker</h2>
+            <span class="hud-tag"><span class="live-dot" aria-hidden="true"></span>[ ISS Live ]</span>
+          </header>
+          <div class="card-body">
+            <p class="plain-line" id="iss-plain">Waiting for orbital elements to compute the station's position.</p>
+            <dl class="kv-list">
+              <dt>Next pass</dt><dd class="telemetry" id="iss-next-pass">—</dd>
+              <dt>Max altitude</dt><dd class="telemetry" id="iss-max-alt">—</dd>
+              <dt>Duration</dt><dd class="telemetry" id="iss-duration">—</dd>
+            </dl>
+            <p class="telemetry-normal telemetry-strip" id="iss-strip">LAT — · LON — · ALT — KM</p>
+          </div>
+        </article>
+
+        <article class="card card--hoverable" id="card-space-weather" aria-labelledby="space-weather-title">
+          <header class="card-header">
+            <h2 class="card-title" id="space-weather-title">Aurora &amp; Space Weather</h2>
+            <span class="hud-tag">[ Geomagnetic ]</span>
+          </header>
+          <div class="card-body">
+            <p class="plain-line" id="kp-plain">Geomagnetic activity data streams in from NOAA when online.</p>
+            <dl class="kv-list">
+              <dt>Kp index</dt><dd class="telemetry" id="kp-value">—</dd>
+              <dt>Aurora odds</dt><dd class="telemetry" id="aurora-odds">—</dd>
+            </dl>
+            <p class="telemetry-normal telemetry-strip" id="kp-strip">KP — · BZ — · SOLAR WIND — KM/S</p>
+          </div>
+        </article>
+
+        <article class="card card--hoverable" id="card-sky-clarity" aria-labelledby="sky-clarity-title">
+          <header class="card-header">
+            <h2 class="card-title" id="sky-clarity-title">Sky Clarity</h2>
+            <span class="hud-tag">[ Atmosphere ]</span>
+          </header>
+          <div class="card-body">
+            <p class="plain-line" id="clarity-plain">Hourly cloud forecast appears once your location is known.</p>
+            <dl class="kv-list">
+              <dt>Cloud cover</dt><dd class="telemetry" id="cloud-cover">—</dd>
+              <dt>Visibility</dt><dd class="telemetry" id="visibility">—</dd>
+            </dl>
+            <p class="telemetry-normal telemetry-strip" id="clarity-strip">CLOUDS — % · HUMIDITY — %</p>
+          </div>
+        </article>
+
+        <article class="card card--hoverable" id="card-meteor-showers" aria-labelledby="meteor-title">
+          <header class="card-header">
+            <h2 class="card-title" id="meteor-title">Meteor Showers</h2>
+            <span class="hud-tag">[ Radiants ]</span>
+          </header>
+          <div class="card-body">
+            <p class="plain-line" id="meteor-plain">Annual shower calendar loads with your local timezone.</p>
+            <dl class="kv-list">
+              <dt>Next shower</dt><dd class="telemetry" id="next-shower">—</dd>
+              <dt>Peak</dt><dd class="telemetry" id="shower-peak">—</dd>
+              <dt>ZHR</dt><dd class="telemetry" id="shower-zhr">—</dd>
+            </dl>
+            <p class="telemetry-normal telemetry-strip" id="meteor-strip">COUNTDOWN —D —H —M</p>
+          </div>
+        </article>
+
+      </aside>
+    </div>
+
+    <section id="visible-tonight" class="container visible-tonight" aria-labelledby="visible-tonight-title">
+      <h2 class="section-title" id="visible-tonight-title">Visible Tonight</h2>
+      <ul id="visible-bodies-list" class="bodies-list" role="list">
+        <li class="empty-note">Celestial bodies above your horizon will appear here as keyboard-selectable rows once your location is set.</li>
+      </ul>
+    </section>
+  </main>
+
+  <aside id="target-drawer" class="drawer" role="region" aria-labelledby="drawer-title" hidden>
+    <header class="drawer-header">
+      <div>
+        <p class="hud-tag" id="drawer-kind">[ Target ]</p>
+        <h2 class="drawer-title" id="drawer-title">Target Details</h2>
+      </div>
+      <button type="button" id="drawer-close" class="btn icon-btn" aria-label="Close target details" disabled>
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <path d="M6 6l12 12M18 6 6 18"></path>
+        </svg>
+      </button>
+    </header>
+    <div class="drawer-body">
+      <p class="plain-line" id="drawer-plain">Select a celestial body on the chart or in the Visible Tonight list to inspect it.</p>
+      <p class="telemetry-normal telemetry-strip" id="drawer-strip">AZ — · ALT — · RA — · DEC — · MAG —</p>
+    </div>
+  </aside>
+
+  <dialog id="location-dialog" class="modal" aria-labelledby="location-dialog-title">
+    <header class="modal-header">
+      <h2 id="location-dialog-title" class="modal-title">Set Your Observing Location</h2>
+      <button type="submit" form="location-close-form" class="btn icon-btn" aria-label="Close location dialog">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <path d="M6 6l12 12M18 6 6 18"></path>
+        </svg>
+      </button>
+    </header>
+    <form id="location-form" class="modal-body" method="dialog">
+      <div class="form-field">
+        <label for="city-search">City search</label>
+        <input class="input" type="search" id="city-search" name="city-search" autocomplete="off" placeholder="Search city — e.g. Munich">
+      </div>
+      <div class="field-row">
+        <div class="form-field">
+          <label for="latitude-input">Latitude</label>
+          <input class="input telemetry" type="number" id="latitude-input" name="latitude" min="-90" max="90" step="0.0001" inputmode="decimal" placeholder="48.1372">
+        </div>
+        <div class="form-field">
+          <label for="longitude-input">Longitude</label>
+          <input class="input telemetry" type="number" id="longitude-input" name="longitude" min="-180" max="180" step="0.0001" inputmode="decimal" placeholder="11.5755">
+        </div>
+      </div>
+      <button type="submit" id="save-location" class="btn btn-primary">Save Location</button>
+      <p class="privacy-note">Coordinates are stored only in this browser and never uploaded.</p>
+    </form>
+    <form id="location-close-form" method="dialog"></form>
+  </dialog>
+
+  <footer class="app-footer">
+    <div class="container app-footer-inner">
+      <p class="footer-credits">
+        <span>Data:</span>
+        <a href="https://www.swpc.noaa.gov/" rel="noopener external">NOAA SWPC</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://celestrak.org/" rel="noopener external">CelesTrak</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://open-meteo.com/" rel="noopener external">Open-Meteo</a>
+        <span aria-hidden="true">·</span>
+        <a href="http://open-notify.org/" rel="noopener external">Open Notify</a>
+        <span aria-hidden="true">·</span>
+        <span>Yale Bright Star Catalog</span>
+      </p>
+      <p class="footer-links">
+        <a href="/privacy.html">Privacy Policy</a>
+        <a href="/terms.html">Terms of Use</a>
+      </p>
+    </div>
+  </footer>
+
+  <div id="a11y-live-region" aria-live="polite" aria-atomic="true" class="sr-only"></div>
+</body>
+</html>
