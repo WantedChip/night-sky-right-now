@@ -1,0 +1,18 @@
+/**
+ * Night Sky Right Now — Cloudflare Workers Static Assets configuration.
+ *
+ * Pure static SPA: every asset under ./public is served directly by
+ * Workers Static Assets with no Worker script attached. Unknown paths fall
+ * back to /index.html so client-side routing keeps working.
+ *
+ * Deployment is executed manually by the human owner only (`npm run deploy`).
+ */
+{
+  "name": "night-sky",
+  "compatibility_date": "2026-08-23",
+  "assets": {
+    "directory": "./public",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "single-page-application"
+  }
+}
