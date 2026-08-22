@@ -1,0 +1,18 @@
+# Ignore agents research and scratch files
+.agents/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Node dependencies and build artifacts
+node_modules/
+.wrangler/
+dist/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
