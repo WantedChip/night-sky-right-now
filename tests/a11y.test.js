@@ -1,0 +1,495 @@
+import { test, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const publicDir = path.join(ROOT, "public");
+const stylesCss = fs.readFileSync(path.join(publicDir, "styles.css"), "utf8");
+const indexHtml = fs.readFileSync(path.join(publicDir, "index.html"), "utf8");
+const appSource = fs.readFileSync(path.join(publicDir, "app.js"), "utf8");
+
+const appUrl = pathToFileURL(path.join(publicDir, "app.js")).href;
+const {
+  composeSelectionAnnouncement,
+  composePassRiseAnnouncement,
+  PASS_RISE_ANNOUNCE_WINDOW_MS
+} = await import(appUrl);
+
+function extractRuleBlock(source, selector) {
+  const selectorIndex = source.indexOf(selector);
+  assert.ok(selectorIndex >= 0, `selector ${selector} must exist in stylesheet`);
+  const openBrace = source.indexOf("{", selectorIndex);
+  let depth = 0;
+  for (let i = openBrace; i < source.length; i++) {
+    if (source[i] === "{") depth++;
+    else if (source[i] === "}") {
+      depth--;
+      if (depth === 0) return source.slice(openBrace + 1, i);
+    }
+  }
+  throw new Error(`unbalanced braces in block for ${selector}`);
+}
+
+function parseTokenMap(block) {
+  const tokens = new Map();
+  for (const [, name, value] of block.matchAll(/(--[\w-]+)\s*:\s*(#[0-9a-fA-F]{6})/g)) {
+    tokens.set(name, value.toLowerCase());
+  }
+  return tokens;
+}
+
+const topLevelRules = [...stylesCss.matchAll(/(^|\n)([^{}@\n][^{}]*)\{([^{}]+)\}/g)]
+  .map((match) => [match[2].replace(/\s+/g, " ").trim(), match[3]]);
+
+function ruleBody(selector) {
+  const found = topLevelRules.find(([name]) => name === selector);
+  assert.ok(found, `top-level rule ${selector} must exist in stylesheet`);
+  return found[1];
+}
+
+function hexToRgb(hex) {
+  const h = hex.replace("#", "");
+  return [
+    parseInt(h.slice(0, 2), 16),
+    parseInt(h.slice(2, 4), 16),
+    parseInt(h.slice(4, 6), 16)
+  ];
+}
+
+function srgbChannel(channel) {
+  const value = channel / 255;
+  return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+}
+
+function relativeLuminance(hex) {
+  const [r, g, b] = hexToRgb(hex);
+  return 0.2126 * srgbChannel(r) + 0.7152 * srgbChannel(g) + 0.0722 * srgbChannel(b);
+}
+
+function contrastRatio(foregroundHex, backgroundHex) {
+  const lighter = Math.max(relativeLuminance(foregroundHex), relativeLuminance(backgroundHex));
+  const darker = Math.min(relativeLuminance(foregroundHex), relativeLuminance(backgroundHex));
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+function colorMix(foregroundHex, percent, backgroundHex) {
+  const share = percent / 100;
+  const fg = hexToRgb(foregroundHex);
+  const bg = hexToRgb(backgroundHex);
+  const mixed = fg.map((channel, index) =>
+    Math.round(share * channel + (1 - share) * bg[index])
+  );
+  return "#" + mixed.map((channel) => channel.toString(16).padStart(2, "0")).join("");
+}
+
+const AAA = 7;
+
+const rootTokens = parseTokenMap(extractRuleBlock(stylesCss, ":root"));
+const scotopicBlock = extractRuleBlock(stylesCss, "body.scotopic-mode");
+const scotopicTokens = parseTokenMap(scotopicBlock);
+
+describe("WCAG 2.2 AAA core text-token contrast (normal mode)", () => {
+  const surfaces = {
+    card: rootTokens.get("--color-surface-card"),
+    elevated: rootTokens.get("--color-surface-elevated"),
+    active: rootTokens.get("--color-surface-active"),
+    base: rootTokens.get("--color-bg-base")
+  };
+
+  function assertPair(label, foreground, background) {
+    const ratio = contrastRatio(foreground, background);
+    assert.ok(
+      ratio >= AAA,
+      `${label}: ${foreground} on ${background} is ${ratio.toFixed(2)}:1, below the ${AAA}:1 AAA bar`
+    );
+  }
+
+  it("keeps primary text above 7:1 on every surface it renders against", () => {
+    for (const [surfaceName, surface] of Object.entries(surfaces)) {
+      assertPair(`primary/${surfaceName}`, rootTokens.get("--color-text-primary"), surface);
+    }
+  });
+
+  it("keeps secondary text above 7:1 on card, elevated and active surfaces", () => {
+    for (const surfaceName of ["card", "elevated", "active"]) {
+      assertPair(
+        `secondary/${surfaceName}`,
+        rootTokens.get("--color-text-secondary"),
+        surfaces[surfaceName]
+      );
+    }
+  });
+
+  it("keeps muted text above 7:1 everywhere muted copy renders (incl. elevated drawer)", () => {
+    for (const [surfaceName, surface] of Object.entries(surfaces)) {
+      assertPair(`muted/${surfaceName}`, rootTokens.get("--color-text-muted"), surface);
+    }
+  });
+
+  it("keeps dim text above 7:1 on its card, elevated and base contexts", () => {
+    for (const surfaceName of ["card", "elevated", "base"]) {
+      assertPair(`dim/${surfaceName}`, rootTokens.get("--color-text-dim"), surfaces[surfaceName]);
+    }
+  });
+
+  it("preserves the brightness hierarchy primary > secondary > muted > dim", () => {
+    const luma = (name) => relativeLuminance(rootTokens.get(name));
+    assert.ok(luma("--color-text-primary") > luma("--color-text-secondary"));
+    assert.ok(luma("--color-text-secondary") > luma("--color-text-muted"));
+    assert.ok(luma("--color-text-muted") > luma("--color-text-dim"));
+  });
+});
+
+describe("WCAG 2.2 AAA core text-token contrast (scotopic mode)", () => {
+  const surfaces = {
+    card: scotopicTokens.get("--color-surface-card"),
+    elevated: scotopicTokens.get("--color-surface-elevated"),
+    active: scotopicTokens.get("--color-surface-active"),
+    base: scotopicTokens.get("--color-bg-base")
+  };
+
+  function assertPair(label, foreground, background) {
+    const ratio = contrastRatio(foreground, background);
+    assert.ok(
+      ratio >= AAA,
+      `scotopic ${label}: ${foreground} on ${background} is ${ratio.toFixed(2)}:1, below ${AAA}:1`
+    );
+  }
+
+  it("keeps primary text above 7:1 on every crimson surface", () => {
+    for (const [surfaceName, surface] of Object.entries(surfaces)) {
+      assertPair(`primary/${surfaceName}`, scotopicTokens.get("--color-text-primary"), surface);
+    }
+  });
+
+  it("keeps secondary text above 7:1 on card, elevated and active surfaces", () => {
+    for (const surfaceName of ["card", "elevated", "active"]) {
+      assertPair(
+        `secondary/${surfaceName}`,
+        scotopicTokens.get("--color-text-secondary"),
+        surfaces[surfaceName]
+      );
+    }
+  });
+
+  it("keeps muted and dim text above 7:1 on their render surfaces", () => {
+    for (const tokenName of ["--color-text-muted", "--color-text-dim"]) {
+      for (const surfaceName of ["card", "elevated", "base"]) {
+        assertPair(`${tokenName}/${surfaceName}`, scotopicTokens.get(tokenName), surfaces[surfaceName]);
+      }
+    }
+  });
+
+  it("preserves the brightness hierarchy inside the crimson family", () => {
+    const luma = (name) => relativeLuminance(scotopicTokens.get(name));
+    assert.ok(luma("--color-text-primary") > luma("--color-text-secondary"));
+    assert.ok(luma("--color-text-secondary") > luma("--color-text-muted"));
+    assert.ok(luma("--color-text-muted") > luma("--color-text-dim"));
+    assert.ok(luma("--color-celestial-gold") > luma("--color-text-secondary"));
+  });
+});
+
+describe("component-level AAA pairs (normal mode)", () => {
+  const t = rootTokens;
+  const card = t.get("--color-surface-card");
+  const active = t.get("--color-surface-active");
+  const base = t.get("--color-bg-base");
+  const secondary = t.get("--color-text-secondary");
+
+  function assertPair(label, foreground, background) {
+    const ratio = contrastRatio(foreground, background);
+    assert.ok(ratio >= AAA, `${label} is ${ratio.toFixed(2)}:1, below ${AAA}:1`);
+  }
+
+  it("covers buttons, inputs, placeholders, tags and rows", () => {
+    assertPair("button label / active surface", secondary, active);
+    assertPair("button hover label / elevated", t.get("--color-text-primary"), t.get("--color-surface-elevated"));
+    assertPair("input value / active surface", t.get("--color-text-primary"), active);
+    assertPair("input placeholder / active surface", t.get("--color-text-muted"), active);
+    assertPair("hud tag / active surface", t.get("--color-text-muted"), active);
+    assertPair("body row sub-label / card", t.get("--color-text-muted"), card);
+    assertPair("empty note / base", t.get("--color-text-dim"), base);
+    assertPair("footer credit / base", t.get("--color-text-muted"), base);
+    assertPair("footer link / base", t.get("--color-orbit-cyan"), base);
+    assertPair("form error status / modal card", t.get("--color-alert-red"), card);
+    assertPair("toast body / elevated", secondary, t.get("--color-surface-elevated"));
+    assertPair("drawer strip / elevated", t.get("--color-text-muted"), t.get("--color-surface-elevated"));
+  });
+
+  it("covers gold telemetry accents on their real composites", () => {
+    assertPair(
+      "simulation pill text / gold-tinted pill",
+      t.get("--color-celestial-gold"),
+      colorMix(t.get("--color-celestial-gold"), 14, card)
+    );
+    assertPair("simulation reset label / active surface", t.get("--color-celestial-gold"), active);
+    assertPair(
+      "offline banner / amber-tinted void",
+      t.get("--color-celestial-amber"),
+      colorMix(t.get("--color-celestial-amber"), 14, t.get("--color-bg-void"))
+    );
+    assertPair(
+      "primary button label / gold fill",
+      t.get("--color-bg-base"),
+      t.get("--color-celestial-gold")
+    );
+  });
+
+  it("covers pressed chips, toggles and the red-vision button in both modes", () => {
+    assertPair(
+      "fleet chip pressed / cyan-tinted card",
+      secondary,
+      colorMix(t.get("--color-orbit-cyan"), 12, card)
+    );
+    assertPair(
+      "pass toggle pressed / cyan-tinted card",
+      secondary,
+      colorMix(t.get("--color-orbit-cyan"), 12, card)
+    );
+    assertPair(
+      "btn.is-active / cyan-tinted active",
+      secondary,
+      colorMix(t.get("--color-aurora-cyan"), 12, active)
+    );
+
+    const st = scotopicTokens;
+    const scotCard = st.get("--color-surface-card");
+    const scotActive = st.get("--color-surface-active");
+    assertPair(
+      "scotopic fleet chip pressed",
+      st.get("--color-text-secondary"),
+      colorMix(st.get("--color-orbit-cyan"), 12, scotCard)
+    );
+    assert.match(
+      stylesCss.replace(/\s+/g, " "),
+      /body\.scotopic-mode \.pass-badge, body\.scotopic-mode \.btn\.is-active \{ color: var\(--color-text-primary\); \}/,
+      "scotopic blanket must lift badge and active-button text to primary"
+    );
+    assertPair(
+      "scotopic btn.is-active blanket / aurora tint",
+      st.get("--color-text-primary"),
+      colorMix(st.get("--color-aurora-cyan"), 12, scotActive)
+    );
+  });
+
+  it("covers every severity badge variant via neutral secondary text over its own tint", () => {
+    const accentTokens = [
+      "--color-aurora-green",
+      "--color-aurora-cyan",
+      "--color-orbit-cyan",
+      "--color-celestial-gold",
+      "--color-celestial-amber",
+      "--color-radiant-orange",
+      "--color-alert-red",
+      "--color-danger-solid"
+    ];
+    for (const accent of accentTokens) {
+      const normalBg = colorMix(t.get(accent), 12, active);
+      assertPair(`badge text / ${accent} tint (normal)`, secondary, normalBg);
+      const scotopicBg = colorMix(scotopicTokens.get(accent), 12, scotopicTokens.get("--color-surface-active"));
+      assertPair(
+        `badge text / ${accent} tint (scotopic blanket primary)`,
+        scotopicTokens.get("--color-text-primary"),
+        scotopicBg
+      );
+    }
+  });
+});
+
+describe("focus visibility and touch-target geometry", () => {
+  it("ships the phase-pinned global 2px offset focus ring", () => {
+    const focusBlock = extractRuleBlock(stylesCss, ":focus-visible");
+    assert.match(focusBlock, /outline:\s*2px solid var\(--color-border-focus\)/);
+    assert.match(focusBlock, /outline-offset:\s*2px/);
+    assert.equal(rootTokens.get("--color-border-focus"), "#3b4866");
+    assert.equal(scotopicTokens.get("--color-border-focus"), "#a63c3c");
+  });
+
+  it("enforces 48px minimum targets on every interactive control class", () => {
+    const minHeights = [
+      ".btn",
+      ".input",
+      ".scrubber-slider",
+      ".fleet-chip",
+      ".pass-toggle",
+      ".search-result",
+      ".skip-link"
+    ];
+    for (const selector of minHeights) {
+      assert.match(ruleBody(selector), /min-height:\s*48px/, `${selector} must keep a 48px minimum height`);
+    }
+    assert.match(ruleBody(".reticle-btn"), /width:\s*48px/);
+    const iconBtn = ruleBody(".icon-btn");
+    assert.match(iconBtn, /width:\s*48px/);
+    assert.match(iconBtn, /height:\s*48px/);
+    assert.match(ruleBody(".fleet-chip"), /min-width:\s*48px/);
+    assert.match(ruleBody(".pass-toggle"), /min-width:\s*48px/);
+    assert.match(ruleBody(".body-row"), /min-height:\s*56px/);
+  });
+
+  it("restricts the sub-AAA faint token to decorative corner registration marks only", () => {
+    const usages = topLevelRules
+      .filter(([, body]) => /var\(--color-text-faint\)/.test(body))
+      .map(([selector]) => selector);
+    assert.deepEqual(
+      usages,
+      [".card-header::before, .card-header::after"],
+      "text-faint may only decorate the non-essential card registration marks"
+    );
+  });
+});
+
+describe("screen-reader shell structure (index.html)", () => {
+  it("declares unique ids across the instrument shell", () => {
+    const ids = [...indexHtml.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]);
+    assert.equal(new Set(ids).size, ids.length, "every id must be unique");
+    for (const required of [
+      "a11y-live-region",
+      "offline-banner",
+      "toast-container",
+      "target-drawer",
+      "location-dialog",
+      "visible-bodies-list",
+      "sky-canvas",
+      "main-content"
+    ]) {
+      assert.ok(ids.includes(required), `#${required} must exist`);
+    }
+  });
+
+  it("wires the polite live region used by selection and pass-rise announcements", () => {
+    const region = indexHtml.match(/<div id="a11y-live-region"[^>]*>/);
+    assert.ok(region, "the live region element must ship in the shell");
+    assert.match(region[0], /aria-live="polite"/);
+    assert.match(region[0], /aria-atomic="true"/);
+  });
+
+  it("provides the skip link, main landmark tabindex and canvas alternative", () => {
+    assert.match(indexHtml, /<a class="skip-link" href="#main-content">/);
+    assert.match(indexHtml, /<main id="main-content"[^>]*tabindex="-1"/);
+    const canvasTag = indexHtml.match(/<canvas id="sky-canvas"[^>]*>/);
+    assert.ok(canvasTag);
+    assert.match(canvasTag[0], /role="img"/);
+    assert.match(canvasTag[0], /aria-label="[^"]*Visible Tonight[^"]*"/);
+  });
+
+  it("marks list semantics for the keyboard body list and toast status region", () => {
+    assert.match(indexHtml, /<ul id="visible-bodies-list"[^>]*role="list"/);
+    assert.match(indexHtml, /<div id="toast-container"[^>]*role="status"[^>]*aria-live="polite"/);
+    assert.match(indexHtml, /<dialog id="location-dialog"[^>]*aria-labelledby="location-dialog-title">/);
+  });
+});
+
+describe("selection announcement mirrors canvas telemetry with constellation context", () => {
+  const jupiter = {
+    kind: "body",
+    kindTag: "PLANET",
+    displayName: "Jupiter",
+    azimuth: 168,
+    altitude: 44,
+    magnitude: -2.44,
+    constellation: "Taurus"
+  };
+
+  it("announces magnitude, altitude, direction and host constellation", () => {
+    assert.equal(
+      composeSelectionAnnouncement(jupiter),
+      "Selected Jupiter, magnitude \u22122.4, altitude 44 degrees south in Taurus."
+    );
+  });
+
+  it("degrades honestly without constellation or above-horizon geometry", () => {
+    assert.equal(
+      composeSelectionAnnouncement({ ...jupiter, constellation: null }),
+      "Selected Jupiter, magnitude \u22122.4, altitude 44 degrees south."
+    );
+    assert.equal(
+      composeSelectionAnnouncement({ ...jupiter, altitude: -3 }),
+      "Selected Jupiter, magnitude \u22122.4 \u2014 currently below the horizon."
+    );
+    assert.equal(composeSelectionAnnouncement(null), "");
+  });
+});
+
+describe("pass-rise announcement composer", () => {
+  it("announces the phase-literal ISS rise wording with spoken compass direction", () => {
+    assert.equal(PASS_RISE_ANNOUNCE_WINDOW_MS, 120000);
+    const iss = {
+      satId: 25544,
+      name: "ISS (ZARYA)",
+      startMs: Date.UTC(2026, 7, 23, 21, 30, 0),
+      startAzimuthDeg: 315
+    };
+    assert.equal(composePassRiseAnnouncement(iss), "International Space Station rising in Northwest.");
+    assert.equal(
+      composePassRiseAnnouncement({ ...iss, startAzimuthDeg: 45 }),
+      "International Space Station rising in Northeast."
+    );
+    assert.equal(
+      composePassRiseAnnouncement({ ...iss, startAzimuthDeg: 200 }),
+      "International Space Station rising in South."
+    );
+  });
+
+  it("names other fleet spacecraft and falls back to honest generic copy", () => {
+    const tiangong = { satId: 48274, name: "TIANGONG (CSS)", startMs: 1, startAzimuthDeg: 67.4 };
+    assert.equal(composePassRiseAnnouncement(tiangong), "Tiangong rising in Northeast.");
+    assert.equal(
+      composePassRiseAnnouncement({ satId: 57156, name: "STARLINK-3034", startMs: 1, startAzimuthDeg: 247 }),
+      "STARLINK-3034 rising in Southwest."
+    );
+    assert.equal(
+      composePassRiseAnnouncement({ satId: null, name: "", startMs: 1, startAzimuthDeg: 90 }),
+      "Spacecraft rising in East."
+    );
+  });
+
+  it("refuses to fabricate announcements from incomplete passes", () => {
+    assert.equal(composePassRiseAnnouncement(null), "");
+    assert.equal(composePassRiseAnnouncement({}), "");
+    assert.equal(composePassRiseAnnouncement({ satId: 25544, name: "ISS (ZARYA)" }), "");
+    assert.equal(
+      composePassRiseAnnouncement({ satId: 25544, name: "ISS (ZARYA)", startMs: 1, startAzimuthDeg: Number.NaN }),
+      ""
+    );
+  });
+
+  it("is wired through the orchestrator live region with dedupe and freeze gating", () => {
+    assert.match(appSource, /function maybeAnnouncePassRise\(\)/);
+    assert.match(appSource, /announceToRegion\(doc, win, composePassRiseAnnouncement\(pass\)\)/);
+    assert.match(appSource, /if \(key === lastRiseAnnouncedKey\) return;/);
+    assert.match(
+      appSource,
+      /win\.setInterval\(\(\) => \{\s*\n\s*if \(!isFrozen\(\)\) maybeAnnouncePassRise\(\);\s*\n\s*\}, REFRESH_INTERVAL_MS\);/
+    );
+    assert.match(appSource, /trackedRisePass = pass;/);
+  });
+});
+
+describe("keyboard operability wiring (app.js)", () => {
+  it("closes the target drawer on Escape while yielding to the open dialog", () => {
+    assert.match(appSource, /doc\.addEventListener\("keydown", \(event\) => \{/);
+    assert.match(appSource, /if \(event\.key !== "Escape" \|\| !drawerOpen\) return;/);
+    assert.match(appSource, /if \(dialog && dialog\.open\) return;/);
+    assert.match(appSource, /event\.preventDefault\(\);\s*\n\s*skyview\.clearSelection\(\);/);
+  });
+
+  it("restores keyboard focus when the Visible Tonight list re-renders", () => {
+    assert.match(appSource, /els\.bodiesList\.contains\(activeElement\)/);
+    assert.match(appSource, /row\.dataset\.body === focusedBody/);
+    assert.match(appSource, /restored\.focus\(\)/);
+    assert.match(
+      appSource,
+      /restored = rows\[Math\.min\(focusedIndex, rows\.length - 1\)\] \?\? null;/
+    );
+  });
+
+  it("selects bodies and snaps the reticle through Enter and Space activated buttons", () => {
+    assert.match(appSource, /row\.type = "button";/);
+    assert.match(appSource, /row\.className = "body-row";/);
+    assert.match(appSource, /skyview\.selectBody\(body\.body\)/);
+    assert.match(appSource, /highlightListRow\(skyview\.getSelection\(\)\?\.name \?\? null\);/);
+  });
+});

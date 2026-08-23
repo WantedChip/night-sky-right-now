@@ -256,7 +256,31 @@ export function composeSelectionAnnouncement(detail) {
   }
   const direction = describeCompassDirection(detail.azimuth) || "the sky";
   const altitude = Math.max(0, Math.round(detail.altitude));
-  return `Selected ${detail.displayName}, magnitude ${magnitude}, altitude ${altitude} degrees ${direction}.`;
+  const constellationSuffix = detail.constellation ? ` in ${detail.constellation}` : "";
+  return `Selected ${detail.displayName}, magnitude ${magnitude}, altitude ${altitude} degrees ${direction}${constellationSuffix}.`;
+}
+
+export const PASS_RISE_ANNOUNCE_WINDOW_MS = 120000;
+
+const SPOKEN_SPACECRAFT_NAMES = [
+  { satId: 25544, pattern: /\bISS\b|ZARYA/i, spoken: "International Space Station" },
+  { satId: 48274, pattern: /TIANGONG/i, spoken: "Tiangong" }
+];
+
+export function composePassRiseAnnouncement(pass) {
+  if (!pass || !Number.isFinite(pass.startMs) || !Number.isFinite(pass.startAzimuthDeg)) {
+    return "";
+  }
+  const direction = describeCompassDirection(pass.startAzimuthDeg);
+  if (!direction) return "";
+  const compacted = direction.replace(/-/g, "");
+  const spokenDirection = compacted.charAt(0).toUpperCase() + compacted.slice(1);
+  let name = typeof pass.name === "string" && pass.name.trim() ? pass.name.trim() : "Spacecraft";
+  const matched = SPOKEN_SPACECRAFT_NAMES.find(
+    (entry) => entry.satId === pass.satId || entry.pattern.test(name)
+  );
+  name = matched ? matched.spoken : name.charAt(0).toUpperCase() + name.slice(1);
+  return `${name} rising in ${spokenDirection}.`;
 }
 
 export function moonLitPath(phaseAngleDegrees, cx = 48, cy = 48, r = 43) {
@@ -1138,6 +1162,16 @@ function createSkyViewController(doc, options = {}) {
   function renderVisibleList(when = null) {
     if (!els.bodiesList) return;
     const moment = isDate(when) ? when : getTime();
+    const activeElement = doc.activeElement instanceof win.HTMLElement ? doc.activeElement : null;
+    const focusedRow =
+      activeElement && typeof els.bodiesList.contains === "function" &&
+      els.bodiesList.contains(activeElement) && activeElement.dataset
+        ? activeElement
+        : null;
+    const focusedBody = focusedRow ? focusedRow.dataset.body ?? null : null;
+    const focusedIndex = focusedRow
+      ? Array.prototype.indexOf.call(els.bodiesList.querySelectorAll(".body-row"), focusedRow)
+      : -1;
     const visible = locationRecord
       ? getVisibleBodies(moment, observerForList())
       : [];
@@ -1181,6 +1215,20 @@ function createSkyViewController(doc, options = {}) {
       });
       item.appendChild(row);
       els.bodiesList.appendChild(item);
+    }
+    if (focusedBody !== null) {
+      const rows = els.bodiesList.querySelectorAll(".body-row");
+      let restored = null;
+      for (const row of rows) {
+        if (row.dataset.body === focusedBody) {
+          restored = row;
+          break;
+        }
+      }
+      if (!restored && focusedIndex >= 0) {
+        restored = rows[Math.min(focusedIndex, rows.length - 1)] ?? null;
+      }
+      if (restored && typeof restored.focus === "function") restored.focus();
     }
     highlightListRow(skyview.getSelection()?.name ?? null);
   }
@@ -1554,8 +1602,22 @@ export function initApp(doc = document) {
       isOffline: () => isNetworkOffline(win)
     });
   }
+  let trackedRisePass = null;
+  let lastRiseAnnouncedKey = null;
+  function maybeAnnouncePassRise() {
+    const pass = trackedRisePass;
+    if (!pass || !Number.isFinite(pass.startMs)) return;
+    const nowMs = Date.now();
+    if (nowMs < pass.startMs || nowMs > pass.startMs + PASS_RISE_ANNOUNCE_WINDOW_MS) return;
+    const key = `${Number.isFinite(pass.satId) ? pass.satId : 0}|${pass.startMs}`;
+    if (key === lastRiseAnnouncedKey) return;
+    lastRiseAnnouncedKey = key;
+    announceToRegion(doc, win, composePassRiseAnnouncement(pass));
+  }
   const emitSelectedPass = (pass) => {
+    trackedRisePass = pass;
     if (stargazeScore) stargazeScore.setSelectedPass(pass);
+    maybeAnnouncePassRise();
   };
   if (doc.getElementById("fleet-selector")) {
     satelliteFleet = bootstrapSatelliteFleet(doc, onPassTrajectory, getTime, emitSelectedPass);
@@ -1620,6 +1682,10 @@ export function initApp(doc = document) {
       if (stargazeScore) stargazeScore.applyTimeChange(moment);
     });
   }
+
+  win.setInterval(() => {
+    if (!isFrozen()) maybeAnnouncePassRise();
+  }, REFRESH_INTERVAL_MS);
 
   const offlineBanner = initOfflineBanner(doc, win);
   const serviceWorker = registerServiceWorker(win);

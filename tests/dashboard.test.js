@@ -296,7 +296,9 @@ test("drawer strip carries the full monospace telemetry line with graceful dashe
 
 test("aria-live announcements mirror the interaction-flow wording", () => {
   const announcement = composeSelectionAnnouncement(drawerFixture());
-  assert.equal(announcement, "Selected Jupiter, magnitude \u22122.4, altitude 42 degrees south.");
+  assert.equal(announcement, "Selected Jupiter, magnitude \u22122.4, altitude 42 degrees south in Virgo.");
+  const noConstellation = composeSelectionAnnouncement({ ...drawerFixture(), constellation: null });
+  assert.equal(noConstellation, "Selected Jupiter, magnitude \u22122.4, altitude 42 degrees south.");
   const below = composeSelectionAnnouncement({ ...drawerFixture(), altitude: -2 });
   assert.equal(below, "Selected Jupiter, magnitude \u22122.4 \u2014 currently below the horizon.");
   assert.equal(composeSelectionAnnouncement(null), "");

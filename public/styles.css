@@ -59,8 +59,8 @@
 
   --color-text-primary: #f1f5f9;
   --color-text-secondary: #cbd5e1;
-  --color-text-muted: #94a3b8;
-  --color-text-dim: #7b8ca7;
+  --color-text-muted: #a3b1c4;
+  --color-text-dim: #99a9bd;
   --color-text-faint: #64748b;
 
   --color-celestial-gold: #f3c969;
@@ -71,7 +71,7 @@
   --color-satellite-cobalt: #60a5fa;
   --color-radiant-orange: #fb923c;
   --color-nebula-violet: #a78bfa;
-  --color-alert-red: #f87171;
+  --color-alert-red: #fb9b9b;
   --color-danger-solid: #ef4444;
 
   --space-1: 4px;
@@ -116,20 +116,20 @@ body.scotopic-mode {
   --color-border-focus: #a63c3c;
 
   --color-text-primary: #ffa4a4;
-  --color-text-secondary: #f87171;
-  --color-text-muted: #b94444;
-  --color-text-dim: #b96e6e;
+  --color-text-secondary: #ff9494;
+  --color-text-muted: #eb9393;
+  --color-text-dim: #e58a8a;
   --color-text-faint: #9e5555;
 
-  --color-celestial-gold: #ff6b6b;
-  --color-celestial-amber: #ff7a7a;
+  --color-celestial-gold: #ffb0b0;
+  --color-celestial-amber: #ff9e9e;
   --color-aurora-green: #ff4d4d;
   --color-aurora-cyan: #ff6b6b;
   --color-orbit-cyan: #ff8a8a;
   --color-satellite-cobalt: #ff7a7a;
   --color-radiant-orange: #ff8a8a;
   --color-nebula-violet: #ff6b6b;
-  --color-alert-red: #f87171;
+  --color-alert-red: #fb9b9b;
   --color-danger-solid: #ff4d4d;
 
   --accent-starlight: #ff6b6b;
@@ -142,6 +142,15 @@ body.scotopic-mode *,
 body.scotopic-mode *::before,
 body.scotopic-mode *::after {
   transition: none !important;
+}
+
+body.scotopic-mode ::selection {
+  background-color: var(--color-surface-elevated);
+}
+
+body.scotopic-mode .pass-badge,
+body.scotopic-mode .btn.is-active {
+  color: var(--color-text-primary);
 }
 
 *,
@@ -422,7 +431,7 @@ h3 {
 }
 
 .input::placeholder {
-  color: var(--color-text-dim);
+  color: var(--color-text-muted);
 }
 
 .live-dot {
@@ -492,6 +501,9 @@ h3 {
   top: var(--space-2);
   left: var(--space-2);
   z-index: 100;
+  display: inline-flex;
+  align-items: center;
+  min-height: 48px;
   padding: var(--space-2) var(--space-3);
   background-color: var(--color-surface-elevated);
   border: var(--hairline) solid var(--color-border-focus);
@@ -1425,25 +1437,26 @@ main > .empty-note {
 }
 
 .pass-badge.is-visible {
-  color: var(--color-aurora-green);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-aurora-green) 45%, var(--color-border-subtle));
   background-color: color-mix(in srgb, var(--color-aurora-green) 12%, var(--color-surface-active));
 }
 
 .pass-badge.is-daylight {
-  color: var(--color-celestial-amber);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-celestial-amber) 45%, var(--color-border-subtle));
   background-color: color-mix(in srgb, var(--color-celestial-amber) 12%, var(--color-surface-active));
 }
 
 .pass-badge.is-eclipsed {
-  color: var(--color-alert-red);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-alert-red) 45%, var(--color-border-subtle));
   background-color: color-mix(in srgb, var(--color-alert-red) 12%, var(--color-surface-active));
 }
 
 .pass-toggle {
   margin-left: auto;
+  min-width: 48px;
   min-height: 48px;
   padding: var(--space-2) var(--space-3);
   font-family: var(--font-telemetry);
@@ -1463,7 +1476,8 @@ main > .empty-note {
 }
 
 .pass-toggle[aria-pressed="true"] {
-  background-color: color-mix(in srgb, var(--color-orbit-cyan) 16%, var(--color-surface-card));
+  color: var(--color-text-secondary);
+  background-color: color-mix(in srgb, var(--color-orbit-cyan) 12%, var(--color-surface-card));
   border-color: color-mix(in srgb, var(--color-orbit-cyan) 55%, var(--color-border-default));
 }
 
@@ -1485,6 +1499,7 @@ main > .empty-note {
 }
 
 .fleet-chip {
+  min-width: 48px;
   min-height: 48px;
   padding: var(--space-2) var(--space-3);
   font-family: var(--font-telemetry);
@@ -1507,8 +1522,8 @@ main > .empty-note {
 }
 
 .fleet-chip[aria-pressed="true"] {
-  color: var(--color-orbit-cyan);
-  background-color: color-mix(in srgb, var(--color-orbit-cyan) 16%, var(--color-surface-card));
+  color: var(--color-text-secondary);
+  background-color: color-mix(in srgb, var(--color-orbit-cyan) 12%, var(--color-surface-card));
   border-color: color-mix(in srgb, var(--color-orbit-cyan) 55%, var(--color-border-default));
 }
 
@@ -1533,7 +1548,7 @@ main > .empty-note {
 }
 
 .pass-badge.is-stale {
-  color: var(--color-celestial-amber);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-celestial-amber) 45%, var(--color-border-subtle));
   background-color: color-mix(in srgb, var(--color-celestial-amber) 12%, var(--color-surface-active));
 }
@@ -1545,46 +1560,46 @@ main > .empty-note {
 }
 
 .pass-badge.is-degraded {
-  color: var(--color-celestial-amber);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-celestial-amber) 45%, var(--color-border-subtle));
   background-color: color-mix(in srgb, var(--color-celestial-amber) 12%, var(--color-surface-active));
 }
 
 .pass-badge.is-quiet,
 .pass-badge.is-unsettled {
-  color: var(--color-aurora-green);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-aurora-green) 45%, var(--color-border-subtle));
   background-color: color-mix(in srgb, var(--color-aurora-green) 12%, var(--color-surface-active));
 }
 
 .pass-badge.is-g1 {
-  color: var(--color-aurora-cyan);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-aurora-cyan) 45%, var(--color-border-subtle));
   background-color: color-mix(in srgb, var(--color-aurora-cyan) 12%, var(--color-surface-active));
 }
 
 .pass-badge.is-g2 {
-  color: var(--color-celestial-gold);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-celestial-gold) 45%, var(--color-border-subtle));
   background-color: color-mix(in srgb, var(--color-celestial-gold) 12%, var(--color-surface-active));
 }
 
 .pass-badge.is-g3 {
-  color: var(--color-radiant-orange);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-radiant-orange) 50%, var(--color-border-subtle));
-  background-color: color-mix(in srgb, var(--color-radiant-orange) 14%, var(--color-surface-active));
+  background-color: color-mix(in srgb, var(--color-radiant-orange) 12%, var(--color-surface-active));
 }
 
 .pass-badge.is-g4 {
-  color: var(--color-alert-red);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-alert-red) 55%, var(--color-border-subtle));
-  background-color: color-mix(in srgb, var(--color-alert-red) 16%, var(--color-surface-active));
+  background-color: color-mix(in srgb, var(--color-alert-red) 12%, var(--color-surface-active));
 }
 
 .pass-badge.is-g5 {
-  color: var(--color-danger-solid);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-danger-solid) 65%, var(--color-border-subtle));
-  background-color: color-mix(in srgb, var(--color-danger-solid) 20%, var(--color-surface-active));
+  background-color: color-mix(in srgb, var(--color-danger-solid) 12%, var(--color-surface-active));
 }
 
 .clarity-badge {
@@ -1592,27 +1607,27 @@ main > .empty-note {
 }
 
 .pass-badge.is-pristine {
-  color: var(--color-aurora-green);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-aurora-green) 45%, var(--color-border-subtle));
   background-color: color-mix(in srgb, var(--color-aurora-green) 12%, var(--color-surface-active));
 }
 
 .pass-badge.is-good {
-  color: var(--color-orbit-cyan);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-orbit-cyan) 45%, var(--color-border-subtle));
   background-color: color-mix(in srgb, var(--color-orbit-cyan) 12%, var(--color-surface-active));
 }
 
 .pass-badge.is-fair {
-  color: var(--color-celestial-amber);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-celestial-amber) 45%, var(--color-border-subtle));
   background-color: color-mix(in srgb, var(--color-celestial-amber) 12%, var(--color-surface-active));
 }
 
 .pass-badge.is-poor {
-  color: var(--color-radiant-orange);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-radiant-orange) 50%, var(--color-border-subtle));
-  background-color: color-mix(in srgb, var(--color-radiant-orange) 14%, var(--color-surface-active));
+  background-color: color-mix(in srgb, var(--color-radiant-orange) 12%, var(--color-surface-active));
 }
 
 .clarity-layers {
@@ -1673,25 +1688,25 @@ main > .empty-note {
 }
 
 .pass-badge.is-excellent {
-  color: var(--color-aurora-green);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-aurora-green) 45%, var(--color-border-subtle));
   background-color: color-mix(in srgb, var(--color-aurora-green) 12%, var(--color-surface-active));
 }
 
 .pass-badge.is-ideal {
-  color: var(--color-aurora-green);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-aurora-green) 45%, var(--color-border-subtle));
   background-color: color-mix(in srgb, var(--color-aurora-green) 12%, var(--color-surface-active));
 }
 
 .pass-badge.is-partial {
-  color: var(--color-celestial-gold);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-celestial-gold) 45%, var(--color-border-subtle));
   background-color: color-mix(in srgb, var(--color-celestial-gold) 12%, var(--color-surface-active));
 }
 
 .pass-badge.is-obscured {
-  color: var(--color-alert-red);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-alert-red) 45%, var(--color-border-subtle));
   background-color: color-mix(in srgb, var(--color-alert-red) 12%, var(--color-surface-active));
 }
@@ -1703,7 +1718,7 @@ main > .empty-note {
 }
 
 .btn.is-active {
-  color: var(--color-aurora-cyan);
+  color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-aurora-cyan) 45%, var(--color-border-subtle));
   background-color: color-mix(in srgb, var(--color-aurora-cyan) 12%, var(--color-surface-active));
 }

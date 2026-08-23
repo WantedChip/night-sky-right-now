@@ -81,8 +81,8 @@ describe("scotopic styles.css token layer", () => {
       "--color-border-default": "#481414",
       "--color-border-subtle": "#300c0c",
       "--color-text-primary": "#ffa4a4",
-      "--color-text-secondary": "#f87171",
-      "--color-text-muted": "#b94444",
+      "--color-text-secondary": "#ff9494",
+      "--color-text-muted": "#eb9393",
       "--accent-starlight": "#ff6b6b",
       "--accent-aurora": "#ff4d4d",
       "--accent-orbit": "#ff4d4d"
