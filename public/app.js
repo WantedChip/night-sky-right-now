@@ -18,7 +18,11 @@ import {
 } from "./lib/events.js";
 import { loadStoredLocation } from "./lib/location.js";
 import { createTleCache } from "./lib/tle-cache.js";
-import { createIssTracker, createIssPassPlanner } from "./lib/satellites.js";
+import {
+  createIssTracker,
+  createIssPassPlanner,
+  createSatelliteFleet
+} from "./lib/satellites.js";
 
 const REFRESH_INTERVAL_MS = 30000;
 const MINUTE_MS = 60000;
@@ -1271,34 +1275,45 @@ function announceToRegion(doc, win, message) {
   }, 30);
 }
 
-function loadIssSeedCatalog() {
+function loadSeedCatalog() {
   return fetch(new URL("./data/fallback-tle.json", import.meta.url)).then((response) => {
     if (!response.ok) throw new Error(`Seed catalog HTTP ${response.status}`);
     return response.json();
   });
 }
 
+let seedCatalogPromise = null;
+
+function ensureTleCache() {
+  if (!seedCatalogPromise) {
+    seedCatalogPromise = loadSeedCatalog()
+      .catch(() => null)
+      .then((seedCatalog) => createTleCache({ seedCatalog }));
+  }
+  return seedCatalogPromise;
+}
+
+function boundFetch(win) {
+  if (typeof win?.fetch === "function") return win.fetch.bind(win);
+  if (typeof fetch === "function") return fetch.bind(globalThis);
+  return null;
+}
+
 function bootstrapIssTracker(doc) {
   if (!doc.getElementById("iss-world-map")) return null;
-  const win = doc.defaultView;
-  let cachePromise = null;
-  const ensureCache = () => {
-    if (!cachePromise) {
-      cachePromise = loadIssSeedCatalog()
-        .catch(() => null)
-        .then((seedCatalog) => createTleCache({ seedCatalog }));
-    }
-    return cachePromise;
-  };
-  const fetchImpl =
-    typeof win.fetch === "function"
-      ? win.fetch.bind(win)
-      : typeof fetch === "function"
-        ? fetch.bind(globalThis)
-        : null;
   return createIssTracker(doc, {
-    getTle: async (satId) => (await ensureCache()).getTle(satId),
-    fetchImpl
+    getTle: async (satId) => (await ensureTleCache()).getTle(satId),
+    fetchImpl: boundFetch(doc.defaultView)
+  });
+}
+
+function bootstrapSatelliteFleet(doc, onTrajectoryToggle) {
+  if (!doc.getElementById("fleet-selector") || !doc.getElementById("iss-world-map")) return null;
+  return createSatelliteFleet(doc, {
+    getTle: async (satId) => (await ensureTleCache()).getTle(satId),
+    fetchImpl: boundFetch(doc.defaultView),
+    getTime,
+    onTrajectoryToggle
   });
 }
 
@@ -1321,16 +1336,24 @@ export function initApp(doc = document) {
       })
     : null;
   sky = doc.getElementById("sky-canvas") ? initSkyView(doc, { getTime, isFrozen }) : null;
-  const issTracker = bootstrapIssTracker(doc);
-  const issPassPlanner = doc.getElementById("iss-next-pass")
-    ? createIssPassPlanner(doc, {
+  const onPassTrajectory = (payload) => {
+    if (sky) sky.setPassTrack(payload ? payload.track : null);
+  };
+  let issTracker = null;
+  let issPassPlanner = null;
+  let satelliteFleet = null;
+  if (doc.getElementById("fleet-selector")) {
+    satelliteFleet = bootstrapSatelliteFleet(doc, onPassTrajectory);
+  } else {
+    issTracker = bootstrapIssTracker(doc);
+    if (doc.getElementById("iss-next-pass")) {
+      issPassPlanner = createIssPassPlanner(doc, {
         getSatrec: () => Promise.resolve(issTracker ? issTracker.getSatrec() : null),
         getTime,
-        onTrajectoryToggle: (payload) => {
-          if (sky) sky.setPassTrack(payload ? payload.track : null);
-        }
-      })
-    : null;
+        onTrajectoryToggle: onPassTrajectory
+      });
+    }
+  }
   timeControl = createTimeControl(doc, {
     onAnnounce: (message) => announceToRegion(doc, win, message)
   });
@@ -1374,7 +1397,7 @@ export function initApp(doc = document) {
     });
   }
 
-  return { dashboard, sky, timeControl, issTracker, issPassPlanner };
+  return { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet };
 }
 
 if (

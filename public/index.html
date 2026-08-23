@@ -185,12 +185,17 @@
 
         <article class="card card--hoverable" id="card-iss-tracker" aria-labelledby="iss-title">
           <header class="card-header">
-            <h2 class="card-title" id="iss-title">ISS Live Tracker</h2>
-            <span class="hud-tag"><span class="live-dot" aria-hidden="true"></span>[ ISS Live ]</span>
+            <h2 class="card-title" id="iss-title">Satellite Tracker</h2>
+            <span class="hud-tag"><span class="live-dot" aria-hidden="true"></span>[ Fleet · Live ]</span>
           </header>
           <div class="card-body">
+            <div class="fleet-tabs" id="fleet-selector" role="group" aria-label="Select tracked spacecraft">
+              <button type="button" class="fleet-chip" data-fleet-key="iss" aria-pressed="true">[ ISS (Zarya) ]</button>
+              <button type="button" class="fleet-chip" data-fleet-key="tiangong" aria-pressed="false">[ Tiangong (CSS) ]</button>
+              <button type="button" class="fleet-chip" data-fleet-key="starlink" aria-pressed="false">[ Bright Starlink Passes ]</button>
+            </div>
             <div class="iss-map-frame">
-              <canvas id="iss-world-map" width="720" height="360" role="img" aria-label="Mini world map on an equirectangular projection showing the International Space Station's current sub-satellite position and recent ground track.">
+              <canvas id="iss-world-map" width="720" height="360" role="img" aria-label="Mini world map on an equirectangular projection showing the selected spacecraft's current sub-satellite position and recent ground track.">
                 <p>Your browser does not support the HTML5 canvas. Live coordinates are listed below.</p>
               </canvas>
               <span class="iss-beacon" id="iss-beacon" hidden aria-hidden="true"></span>

@@ -46,7 +46,17 @@ import {
   composePassStrip,
   passBadgeText,
   selectDisplayPass,
-  createIssPassPlanner
+  createIssPassPlanner,
+  TIANGONG_SATID,
+  STARLINK_SATIDS,
+  PASS_NAKED_EYE_MAG,
+  FLEET_MAX_PASSES_PER_TARGET,
+  SATELLITE_FLEET,
+  passIsNakedEye,
+  formatSignedMagnitude,
+  composeFleetPlain,
+  findFleetPasses,
+  createSatelliteFleet
 } from '../public/lib/satellites.js';
 import { gstime, propagate, eciToEcf, ecfToLookAngles } from '../public/lib/vendor/satellite.js';
 import { getBodyPosition, getObserver } from '../public/lib/astro.js';
@@ -959,4 +969,358 @@ test('planner requires its full element set', () => {
   const noWin = createPlannerEnvironment();
   noWin.doc.defaultView = null;
   assert.equal(createIssPassPlanner(noWin.doc, {}), null);
+});
+
+const CSS_LINE1 = '1 48274U 21035A   26234.46683157  .00014340  00000+0  18184-3 0  9999';
+const CSS_LINE2 = '2 48274  41.4688 279.6646 0001556 255.0784 104.9883 15.59157790303510';
+const STARLINK_LINE1 = '1 48582U 21041AF  26234.66668981  .00242954  00000+0  18962-2 0  9995';
+const STARLINK_LINE2 = '2 48582  53.0512  41.2794 0003335 326.9144 258.5731 15.70404275  5949';
+
+function fleetTleProvider(satId) {
+  if (satId === ISS_SATID) return { satId, name: 'ISS (ZARYA)', line1: ISS_LINE1, line2: ISS_LINE2 };
+  if (satId === TIANGONG_SATID) return { satId, name: 'CSS (TIANHE)', line1: CSS_LINE1, line2: CSS_LINE2 };
+  if (satId === 48582) return { satId, name: 'STARLINK-2236', line1: STARLINK_LINE1, line2: STARLINK_LINE2 };
+  return null;
+}
+
+test('fleet constants pin the tracked spacecraft roster and brightness threshold', () => {
+  assert.equal(TIANGONG_SATID, 48274);
+  assert.deepEqual(STARLINK_SATIDS, [48582, 49139, 51986, 52579, 57156]);
+  assert.equal(PASS_NAKED_EYE_MAG, 3.5);
+  assert.equal(FLEET_MAX_PASSES_PER_TARGET, 12);
+  assert.deepEqual(SATELLITE_FLEET.map((entry) => entry.key), ['iss', 'tiangong', 'starlink']);
+  assert.deepEqual(
+    SATELLITE_FLEET.map((entry) => entry.label),
+    ['ISS (Zarya)', 'Tiangong (CSS)', 'Bright Starlink Passes']
+  );
+  assert.deepEqual(
+    SATELLITE_FLEET.flatMap((entry) => entry.satIds).sort((a, b) => a - b),
+    [25544, 48274, ...STARLINK_SATIDS].sort((a, b) => a - b)
+  );
+});
+
+test('naked-eye filter gates visible passes by peak magnitude and steers selection', () => {
+  const mk = (peakMagnitude, visibility = 'visible') => ({ visibility, peakMagnitude });
+  assert.equal(passIsNakedEye({ ...mk(-3.2), startMs: 100, endMs: 200 }), true);
+  assert.equal(passIsNakedEye({ ...mk(3.5), startMs: 100, endMs: 200 }), true, 'boundary magnitude is inclusive');
+  assert.equal(passIsNakedEye({ ...mk(3.51), startMs: 100, endMs: 200 }), false);
+  assert.equal(passIsNakedEye({ ...mk(1.2), startMs: 100, endMs: 200 }, 0), false,
+    'custom tighter threshold rejects passes above it');
+  assert.equal(passIsNakedEye(mk(-3.2, 'daylight')), false);
+  assert.equal(passIsNakedEye(mk(-3.2, 'eclipsed')), false);
+  assert.equal(passIsNakedEye({ visibility: 'visible', peakMagnitude: Number.NaN }), false);
+  assert.equal(passIsNakedEye(null), false);
+
+  const now = 50;
+  const dim = { ...mk(4.8), startMs: 100, endMs: 150 };
+  const bright = { ...mk(-2.5), startMs: 200, endMs: 260 };
+  const laterDim = { ...mk(4.2), startMs: 300, endMs: 360 };
+  const daylight = { visibility: 'daylight', peakMagnitude: -3, startMs: 400, endMs: 450 };
+  assert.equal(selectDisplayPass([dim, bright, laterDim], now, { preferNakedEye: true }), bright,
+    'naked-eye preference skips a merely visible pass');
+  assert.equal(selectDisplayPass([dim, laterDim], now, { preferNakedEye: true }), dim,
+    'falls back to the first merely visible pass');
+  assert.equal(selectDisplayPass([daylight, laterDim], now, { preferNakedEye: true }), laterDim,
+    'a dim but dark-and-sunlit pass beats an earlier labeled daylight one');
+  assert.equal(selectDisplayPass([daylight, dim], now), dim, 'legacy two-argument semantics unchanged');
+});
+
+test('findFleetPasses merges tagged chronological passes across the fleet', () => {
+  const issSatrec = createSatrec(ISS_LINE1, ISS_LINE2);
+  const cssSatrec = createSatrec(CSS_LINE1, CSS_LINE2);
+  const baseMs = Math.max(epochDate(issSatrec).getTime(), epochDate(cssSatrec).getTime()) + 3600000;
+  const targets = [
+    { satId: 25544, name: 'ISS', satrec: issSatrec },
+    { satId: 48274, name: 'Tiangong', satrec: cssSatrec },
+    { satId: 99999, name: 'Ghost', satrec: null }
+  ];
+  const options = { startDate: new Date(baseMs) };
+  const passes = findFleetPasses(targets, PASS_MUNICH, options);
+  assert.ok(passes.length >= 4, `merged pass count ${passes.length}`);
+  const byId = new Set(passes.map((pass) => pass.satId));
+  assert.ok(byId.has(25544), 'ISS passes present');
+  assert.ok(byId.has(48274), 'Tiangong passes present');
+  for (let i = 1; i < passes.length; i++) {
+    assert.ok(passes[i].startMs >= passes[i - 1].startMs, 'merged passes sorted chronologically');
+  }
+  for (const pass of passes) {
+    assert.ok(Number.isFinite(pass.startMs) && Number.isFinite(pass.endMs));
+    assert.ok(['visible', 'daylight', 'eclipsed'].includes(pass.visibility));
+    if (pass.satId === 25544) assert.equal(pass.name, 'ISS');
+    if (pass.satId === 48274) assert.equal(pass.name, 'Tiangong');
+  }
+  assert.deepEqual(findFleetPasses(targets, PASS_MUNICH, options), passes, 'deterministic for identical inputs');
+  assert.deepEqual(findFleetPasses([], PASS_MUNICH, options), []);
+  assert.deepEqual(findFleetPasses('nonsense', PASS_MUNICH, options), []);
+  assert.deepEqual(
+    findFleetPasses([{ satId: 25544, name: 'ISS', satrec: null }, null], PASS_MUNICH, options),
+    [],
+    'targets without usable satrecs are skipped'
+  );
+  const unnamed = findFleetPasses(
+    [{ satId: 25544, satrec: issSatrec }],
+    PASS_MUNICH,
+    { startDate: new Date(baseMs), maxPasses: 1 }
+  );
+  assert.ok(unnamed.length >= 1);
+  assert.ok(unnamed.every((pass) => typeof pass.name === 'string' && pass.name.length > 0),
+    'missing names fall back to catalog defaults');
+});
+
+test('fleet telemetry helpers pin per-target copy and signed magnitude formatting', () => {
+  const position = {
+    latitudeDeg: 48.1,
+    longitudeDeg: 11.6,
+    altitudeKm: 389.5,
+    speedKmH: 27480.2,
+    headingDeg: 100,
+    source: 'sgp4'
+  };
+  assert.equal(
+    composeFleetPlain(position, 'Tiangong'),
+    'Tiangong is 390 km above Earth, tracking east at roughly 27,480 km/h.'
+  );
+  assert.equal(
+    composeFleetPlain({ ...position, headingDeg: null }, 'ISS'),
+    'ISS is 390 km above Earth, moving at roughly 27,480 km/h.'
+  );
+  assert.equal(composeFleetPlain(null, 'ISS'), 'Live position unavailable right now.');
+  assert.equal(
+    composeFleetPlain(position, ''),
+    'The spacecraft is 390 km above Earth, tracking east at roughly 27,480 km/h.'
+  );
+  assert.equal(formatSignedMagnitude(-3.46), '\u22123.5');
+  assert.equal(formatSignedMagnitude(4.14), '+4.1');
+  assert.equal(formatSignedMagnitude(Number.NaN), '\u2014');
+});
+
+function createFleetChip(key) {
+  const classes = new Set();
+  const chip = {
+    textContent: '',
+    className: '',
+    disabled: false,
+    hidden: false,
+    style: {},
+    title: '',
+    dataset: { fleetKey: key },
+    listeners: {},
+    attributes: {},
+    classList: {
+      toggle(cls, force) {
+        const effective = force === undefined ? !classes.has(cls) : Boolean(force);
+        if (effective) classes.add(cls);
+        else classes.delete(cls);
+      }
+    },
+    addEventListener(type, fn) {
+      (chip.listeners[type] = chip.listeners[type] || []).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const registered = chip.listeners[type] || [];
+      const index = registered.indexOf(fn);
+      if (index >= 0) registered.splice(index, 1);
+    },
+    setAttribute(name, value) {
+      chip.attributes[name] = String(value);
+    },
+    getAttribute(name) {
+      return name in chip.attributes ? chip.attributes[name] : null;
+    }
+  };
+  return chip;
+}
+
+function createFleetEnvironment({ omit } = {}) {
+  const intervals = [];
+  let nextId = 1;
+  const win = {
+    setInterval(fn, ms) {
+      const id = nextId++;
+      intervals.push({ id, fn, ms });
+      return id;
+    },
+    clearInterval(id) {
+      const index = intervals.findIndex((entry) => entry.id === id);
+      if (index >= 0) intervals.splice(index, 1);
+    }
+  };
+  const chips = ['iss', 'tiangong', 'starlink'].map((key) => createFleetChip(key));
+  const selector = {
+    querySelectorAll: (sel) => (sel === '[data-fleet-key]' ? [...chips] : [])
+  };
+  const FLEET_IDS = {
+    'iss-plain': 'plain',
+    'iss-strip': 'strip',
+    'iss-latitude': 'latitude',
+    'iss-longitude': 'longitude',
+    'iss-altitude': 'altitude',
+    'iss-speed': 'speed',
+    'iss-source-tag': 'sourceTag',
+    'iss-next-pass': 'nextPass',
+    'iss-max-alt': 'maxAlt',
+    'iss-duration': 'duration',
+    'iss-pass-plain': 'passPlain',
+    'iss-pass-badge': 'badge',
+    'iss-pass-strip': 'passStrip',
+    'iss-show-pass': 'button'
+  };
+  const elements = new Map();
+  elements.set('fleet-selector', omit === 'fleet-selector' ? null : selector);
+  elements.set('iss-world-map', omit === 'iss-world-map' ? null : createCanvasStub());
+  elements.set('iss-beacon', omit === 'iss-beacon' ? null : createElementStub({ hidden: true }));
+  for (const [id, key] of Object.entries(FLEET_IDS)) {
+    elements.set(id, omit === id ? null : createElementWithListeners());
+  }
+  const docListeners = new Map();
+  const doc = {
+    defaultView: win,
+    hidden: false,
+    getElementById: (id) => (elements.has(id) ? elements.get(id) : null),
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const registered = docListeners.get(type) || [];
+      const index = registered.indexOf(fn);
+      if (index >= 0) registered.splice(index, 1);
+    }
+  };
+  const els = Object.fromEntries(
+    Object.entries(FLEET_IDS).map(([id, key]) => [key, elements.get(id)])
+  );
+  return {
+    win,
+    doc,
+    intervals,
+    chips,
+    canvas: elements.get('iss-world-map'),
+    beacon: elements.get('iss-beacon'),
+    els,
+    docListeners
+  };
+}
+
+test('satellite fleet controller switches targets, filters bright passes and wires the chart trajectory', async () => {
+  const env = createFleetEnvironment();
+  let viewedMs =
+    Math.max(epochDate(createSatrec(ISS_LINE1, ISS_LINE2)).getTime(),
+      epochDate(createSatrec(CSS_LINE1, CSS_LINE2)).getTime()) + 3600000;
+  const toggles = [];
+  const fleetController = createSatelliteFleet(env.doc, {
+    getTle: async (satId) => fleetTleProvider(satId),
+    now: () => new Date(viewedMs),
+    getTime: () => new Date(viewedMs),
+    formatClock: () => '20:42',
+    rescanIntervalMs: 6 * 3600 * 1000,
+    onTrajectoryToggle: (payload) => toggles.push(payload)
+  });
+  assert.ok(fleetController);
+  await fleetController.whenReady;
+
+  const readyState = fleetController.getState();
+  assert.equal(readyState.mode, 'sgp4', 'ISS live propagation renders once elements land');
+  assert.ok(readyState.positionPresent);
+  assert.match(env.els.strip.textContent, /^LAT [+\u2212]\d/);
+  assert.equal(env.els.sourceTag.textContent, '[ SGP4 ]');
+  assert.equal(env.beacon.hidden, false);
+  assert.ok(env.chips[0].getAttribute('aria-pressed') === 'true');
+  assert.ok(env.chips[1].getAttribute('aria-pressed') === 'false');
+
+  const issSatrec = createSatrec(ISS_LINE1, ISS_LINE2);
+  const issWindow = findSatellitePasses(issSatrec, PASS_MUNICH, { startDate: new Date(viewedMs) });
+  assert.ok(issWindow.some(passIsNakedEye), 'scan window contains a naked-eye ISS flyover');
+
+  const [locationListener] = env.docListeners.get('locationchange');
+  assert.ok(locationListener, 'fleet subscribes to locationchange');
+  locationListener({ detail: { lat: 48.137, lon: 11.575, elevation: 520 } });
+  assert.match(env.els.passPlain.textContent, /Scanning the next 48 hours/);
+  await fleetController.refresh();
+
+  const scanned = fleetController.getState();
+  assert.ok(scanned.passCount > 0, `active group carries ${scanned.passCount} passes`);
+  const selection = fleetController.getSelection();
+  assert.ok(selection && Number.isFinite(selection.startMs));
+  assert.equal(scanned.nakedEyeSelected, true, 'selection honors the naked-eye brightness filter');
+  assert.match(env.els.nextPass.textContent, /^In \d/);
+  assert.equal(env.els.badge.hidden, false);
+  assert.equal(env.els.badge.textContent, '[ VISIBLE TO NAKED EYE ]');
+  assert.ok(env.els.badge.className.includes('is-visible'));
+  assert.match(env.els.maxAlt.textContent, /^\d{1,2}\u00B0$/);
+  assert.match(env.els.duration.textContent, /^[a-z0-9]+[mhd]/i);
+  assert.match(env.els.passPlain.textContent, /^ISS: /);
+  assert.equal(env.els.button.disabled, false);
+
+  env.chips[1].listeners.click[0]();
+  assert.equal(env.chips[0].getAttribute('aria-pressed'), 'false');
+  assert.equal(env.chips[1].getAttribute('aria-pressed'), 'true');
+  assert.equal(fleetController.getState().activeKey, 'tiangong');
+  assert.match(env.els.plain.textContent, /Tiangong is \d+ km above Earth/);
+  assert.match(env.els.passPlain.textContent, /^Tiangong: /);
+
+  env.chips[2].listeners.click[0]();
+  assert.equal(fleetController.getState().activeKey, 'starlink');
+  assert.match(env.els.nextPass.textContent, /^STARLINK-\d+ \u00B7 In /);
+  assert.match(env.els.passPlain.textContent, /^STARLINK-\d+: /);
+  assert.equal(env.els.badge.className.includes('hud-tag'), true);
+
+  env.els.button.listeners.click[0]();
+  const shown = toggles[toggles.length - 1];
+  assert.ok(shown, 'trajectory payload emitted');
+  assert.equal(shown.satId, 48582);
+  assert.match(shown.name, /^STARLINK-/);
+  assert.ok(Array.isArray(shown.track) && shown.track.length >= 2,
+    'payload carries the selected pass trajectory');
+  assert.deepEqual(shown.track, fleetController.getSelection().samples,
+    'chart trajectory matches the selected pass samples exactly');
+  env.els.button.listeners.click[0]();
+  assert.equal(toggles[toggles.length - 1], null, 'second click clears the trajectory');
+
+  const before = env.els.nextPass.textContent;
+  viewedMs += 60000;
+  fleetController.tick();
+  assert.notEqual(env.els.nextPass.textContent, before, 'tick advances the countdown');
+
+  env.doc.hidden = true;
+  const snapshot = env.els.strip.textContent;
+  fleetController.tick();
+  assert.equal(env.els.strip.textContent, snapshot, 'hidden ticks perform zero work');
+  env.doc.hidden = false;
+
+  fleetController.destroy();
+  assert.equal(env.intervals.length, 0, 'ticker cleared on destroy');
+  assert.equal((env.docListeners.get('locationchange') || []).length, 0, 'locationchange listener removed');
+  assert.equal(env.chips[2].listeners.click.length, 0, 'chip listeners removed');
+  fleetController.tick();
+});
+
+test('fleet controller degrades honestly when elements are unavailable and requires its element set', async () => {
+  const env = createFleetEnvironment();
+  let viewedMs = epochDate(createSatrec(ISS_LINE1, ISS_LINE2)).getTime() + 3600000;
+  const fleetController = createSatelliteFleet(env.doc, {
+    getTle: async (satId) => (satId === TIANGONG_SATID ? null : fleetTleProvider(satId)),
+    now: () => new Date(viewedMs),
+    getTime: () => new Date(viewedMs)
+  });
+  assert.ok(fleetController);
+  await fleetController.whenReady;
+
+  env.chips[1].listeners.click[0]();
+  const state = fleetController.getState();
+  assert.equal(state.activeKey, 'tiangong');
+  assert.equal(state.mode, 'unavailable', 'missing Tiangong elements degrade honestly');
+  assert.match(env.els.plain.textContent, /Orbital elements for Tiangong \(CSS\) are unavailable/);
+  assert.equal(env.els.sourceTag.textContent, '[ UNAVAILABLE ]');
+  assert.match(env.els.passPlain.textContent, /Orbital elements are unavailable/);
+  assert.equal(env.beacon.hidden, true);
+  fleetController.destroy();
+
+  for (const omitted of ['fleet-selector', 'iss-beacon', 'iss-pass-badge']) {
+    const partial = createFleetEnvironment({ omit: omitted });
+    assert.equal(createSatelliteFleet(partial.doc, {}), null, `${omitted} is required`);
+  }
+  const noWin = createFleetEnvironment();
+  noWin.doc.defaultView = null;
+  assert.equal(createSatelliteFleet(noWin.doc, {}), null);
 });

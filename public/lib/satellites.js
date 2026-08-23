@@ -12,7 +12,7 @@ import {
   twoline2satrec
 } from "./vendor/satellite.js";
 import { loadStoredLocation } from "./location.js";
-import { validateTleLines } from "./tle-cache.js";
+import { validateTleLines, TRACKED_TARGETS, defaultTargetName } from "./tle-cache.js";
 
 export const ISS_SATID = 25544;
 export const WHERETHEISS_ENDPOINT = "https://api.wheretheiss.at/v1/satellites/25544";
@@ -34,6 +34,17 @@ export const PASS_VISIBLE_MIN_SAMPLES = 2;
 export const PASS_TICK_MS = 1000;
 export const PASS_RESCAN_INTERVAL_MS = 300000;
 export const PASS_RESCAN_MIN_GAP_MS = 30000;
+export const TIANGONG_SATID = 48274;
+export const STARLINK_SATIDS = TRACKED_TARGETS
+  .filter((target) => target.satId !== ISS_SATID && target.satId !== TIANGONG_SATID)
+  .map((target) => target.satId);
+export const PASS_NAKED_EYE_MAG = 3.5;
+export const FLEET_MAX_PASSES_PER_TARGET = 12;
+export const SATELLITE_FLEET = [
+  { key: "iss", label: "ISS (Zarya)", name: "ISS", satIds: [ISS_SATID] },
+  { key: "tiangong", label: "Tiangong (CSS)", name: "Tiangong", satIds: [TIANGONG_SATID] },
+  { key: "starlink", label: "Bright Starlink Passes", name: "Starlink", satIds: STARLINK_SATIDS }
+];
 
 const MINUTE_MS = 60000;
 const HOUR_MS = 3600000;
@@ -1036,14 +1047,18 @@ export function passBadgeText(visibility) {
     : null;
 }
 
-export function selectDisplayPass(passes, nowMs) {
+export function selectDisplayPass(passes, nowMs, options = {}) {
   if (!Array.isArray(passes) || !Number.isFinite(nowMs)) return null;
+  const preferNakedEye = Boolean(options.preferNakedEye);
   let fallback = null;
+  let firstVisible = null;
   for (const pass of passes) {
     if (!pass || !Number.isFinite(pass.endMs) || pass.endMs <= nowMs) continue;
     if (!fallback) fallback = pass;
-    if (pass.visibility === "visible") return pass;
+    if (!firstVisible && pass.visibility === "visible") firstVisible = pass;
+    if (preferNakedEye ? passIsNakedEye(pass) : pass.visibility === "visible") return pass;
   }
+  if (preferNakedEye && firstVisible) return firstVisible;
   return fallback;
 }
 
@@ -1276,6 +1291,613 @@ export function createIssPassPlanner(doc, options = {}) {
       }
       if (typeof els.button.removeEventListener === "function") {
         els.button.removeEventListener("click", onButtonClick);
+      }
+    }
+  };
+}
+
+export function passIsNakedEye(pass, maxMagnitude = PASS_NAKED_EYE_MAG) {
+  if (!pass || typeof pass !== "object") return false;
+  if (pass.visibility !== "visible") return false;
+  if (!Number.isFinite(pass.peakMagnitude)) return false;
+  return pass.peakMagnitude <= maxMagnitude;
+}
+
+export function formatSignedMagnitude(value, decimals = 1) {
+  if (!Number.isFinite(value)) return "\u2014";
+  const sign = value < 0 ? "\u2212" : "+";
+  return `${sign}${Math.abs(value).toFixed(decimals)}`;
+}
+
+export function composeFleetPlain(position, displayName) {
+  if (!position || !Number.isFinite(position.altitudeKm) || !Number.isFinite(position.speedKmH)) {
+    return "Live position unavailable right now.";
+  }
+  const altitude = Math.round(position.altitudeKm);
+  const speed = formatThousands(position.speedKmH);
+  const octant = describeHeadingOctant(position.headingDeg);
+  const who =
+    typeof displayName === "string" && displayName.trim() ? displayName.trim() : "The spacecraft";
+  if (octant) {
+    return `${who} is ${altitude} km above Earth, tracking ${octant} at roughly ${speed} km/h.`;
+  }
+  return `${who} is ${altitude} km above Earth, moving at roughly ${speed} km/h.`;
+}
+
+export function findFleetPasses(targets, observer, options = {}) {
+  if (!Array.isArray(targets)) return [];
+  const usable = targets.filter(
+    (target) =>
+      target &&
+      typeof target === "object" &&
+      Number.isInteger(target.satId) &&
+      target.satrec
+  );
+  if (!usable.length) return [];
+  const merged = [];
+  for (const target of usable) {
+    const found = findSatellitePasses(target.satrec, observer, options);
+    for (const pass of found) {
+      merged.push({
+        ...pass,
+        satId: target.satId,
+        name:
+          typeof target.name === "string" && target.name.trim()
+            ? target.name
+            : defaultTargetName(target.satId)
+      });
+    }
+  }
+  merged.sort((a, b) => a.startMs - b.startMs);
+  return merged;
+}
+
+export function createSatelliteFleet(doc, options = {}) {
+  const win = doc?.defaultView;
+  const container = doc?.getElementById("fleet-selector");
+  const canvas = doc?.getElementById("iss-world-map");
+  const beacon = doc?.getElementById("iss-beacon");
+  const els = {
+    plain: doc?.getElementById("iss-plain"),
+    strip: doc?.getElementById("iss-strip"),
+    latitude: doc?.getElementById("iss-latitude"),
+    longitude: doc?.getElementById("iss-longitude"),
+    altitude: doc?.getElementById("iss-altitude"),
+    speed: doc?.getElementById("iss-speed"),
+    sourceTag: doc?.getElementById("iss-source-tag"),
+    nextPass: doc?.getElementById("iss-next-pass"),
+    maxAlt: doc?.getElementById("iss-max-alt"),
+    duration: doc?.getElementById("iss-duration"),
+    passPlain: doc?.getElementById("iss-pass-plain"),
+    badge: doc?.getElementById("iss-pass-badge"),
+    passStrip: doc?.getElementById("iss-pass-strip"),
+    button: doc?.getElementById("iss-show-pass")
+  };
+  if (!win || !canvas || !beacon || !container || Object.values(els).some((el) => !el)) return null;
+
+  const fleetByKey = new Map(SATELLITE_FLEET.map((entry) => [entry.key, entry]));
+  const chipKeyOf = (el) => {
+    const key = el?.dataset?.fleetKey ?? el?.getAttribute?.("data-fleet-key");
+    return fleetByKey.has(key) ? key : null;
+  };
+  const chips = [];
+  if (typeof container.querySelectorAll === "function") {
+    for (const el of Array.from(container.querySelectorAll("[data-fleet-key]"))) {
+      const key = chipKeyOf(el);
+      if (key && !chips.some((chip) => chip.key === key)) chips.push({ key, el, handler: null });
+    }
+  }
+  if (chips.length < 2) return null;
+
+  const ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
+  const getTle = typeof options.getTle === "function" ? options.getTle : () => Promise.resolve(null);
+  const now = typeof options.now === "function" ? options.now : () => new Date();
+  const getTime = typeof options.getTime === "function" ? options.getTime : now;
+  const formatClock =
+    typeof options.formatClock === "function" ? options.formatClock : defaultPassClock;
+  const onTrajectoryToggle =
+    typeof options.onTrajectoryToggle === "function" ? options.onTrajectoryToggle : null;
+  const fetchImpl = typeof options.fetchImpl === "function" ? options.fetchImpl : null;
+  const rescanIntervalMs = Number.isFinite(options.rescanIntervalMs)
+    ? options.rescanIntervalMs
+    : PASS_RESCAN_INTERVAL_MS;
+
+  const STANDBY_PLAIN = "Flyover predictions appear once your location is set.";
+  const STANDBY_STRIP = "RISE \u2014 \u00B7 PEAK \u2014 \u00B7 SET \u2014 \u00B7 MAG \u2014";
+  const POSITION_STRIP_STANDBY = "LAT \u2014 \u00B7 LON \u2014 \u00B7 ALT \u2014 KM \u00B7 SPD \u2014";
+
+  const state = {
+    destroyed: false,
+    activeKey: chips[0].key,
+    observer: null,
+    scanKey: "",
+    targetsReady: false,
+    targets: new Map(),
+    passes: {},
+    selections: {},
+    showOnChart: false,
+    mode: "standby",
+    position: null,
+    track: [],
+    fallbackMode: false,
+    fallbackNextPollAtMs: 0,
+    fetchingFallback: false,
+    lastScanAttemptMs: 0,
+    groupChoiceId: null
+  };
+  let scanPromise = null;
+
+  function activeEntry() {
+    return fleetByKey.get(state.activeKey);
+  }
+
+  function targetRecord(satId) {
+    return state.targets.get(satId) ?? null;
+  }
+
+  function groupReady(key) {
+    const entry = fleetByKey.get(key);
+    return Boolean(entry && entry.satIds.some((satId) => targetRecord(satId)?.satrec));
+  }
+
+  function liveCandidates() {
+    const entry = activeEntry();
+    if (!entry) return [];
+    const candidates = [];
+    for (const satId of entry.satIds) {
+      const record = targetRecord(satId);
+      if (record?.satrec) candidates.push(record);
+    }
+    if (entry.satIds.length > 1 && state.groupChoiceId !== null) {
+      const preferred = candidates.findIndex((record) => record.satId === state.groupChoiceId);
+      if (preferred > 0) {
+        const chosen = candidates.splice(preferred, 1)[0];
+        candidates.unshift(chosen);
+      }
+    }
+    return candidates;
+  }
+
+  function displayNameFor(key) {
+    const entry = fleetByKey.get(key);
+    if (!entry) return "The spacecraft";
+    if (entry.satIds.length === 1) return entry.name;
+    const chosen = state.groupChoiceId !== null ? targetRecord(state.groupChoiceId) : null;
+    return chosen?.name ?? entry.label;
+  }
+
+  function readToken(name) {
+    if (typeof win.getComputedStyle !== "function") return null;
+    return win.getComputedStyle(canvas).getPropertyValue(name) || null;
+  }
+
+  function renderMessage(message, tagText) {
+    els.plain.textContent = message;
+    if (tagText) els.sourceTag.textContent = tagText;
+  }
+
+  function renderPosition(tagText, plainText) {
+    const position = state.position;
+    els.plain.textContent = plainText;
+    els.strip.textContent = composeIssStrip(position);
+    els.latitude.textContent = formatLatitude(position.latitudeDeg);
+    els.longitude.textContent = formatLongitude(position.longitudeDeg);
+    els.altitude.textContent = `${formatThousands(position.altitudeKm)} km`;
+    els.speed.textContent = `${formatThousands(position.speedKmH)} km/h`;
+    els.sourceTag.textContent = tagText;
+    const xPct = ((position.longitudeDeg + 180) / 360) * 100;
+    const yPct = ((90 - position.latitudeDeg) / 180) * 100;
+    beacon.style.left = `${xPct}%`;
+    beacon.style.top = `${yPct}%`;
+    beacon.hidden = false;
+    paintWorldMap(
+      ctx,
+      MAP_WIDTH,
+      MAP_HEIGHT,
+      { trackSegments: splitTrackSegments(state.track) },
+      resolveMapPalette(readToken)
+    );
+  }
+
+  function renderPositionStandby(message, tagText) {
+    state.position = null;
+    state.track = [];
+    beacon.hidden = true;
+    els.strip.textContent = POSITION_STRIP_STANDBY;
+    els.latitude.textContent = "\u2014";
+    els.longitude.textContent = "\u2014";
+    els.altitude.textContent = "\u2014";
+    els.speed.textContent = "\u2014";
+    paintWorldMap(ctx, MAP_WIDTH, MAP_HEIGHT, {}, resolveMapPalette(readToken));
+    renderMessage(message, tagText);
+  }
+
+  function hideBadge() {
+    els.badge.hidden = true;
+    els.badge.textContent = "";
+    els.badge.className = "hud-tag pass-badge";
+  }
+
+  function resetPassRows() {
+    els.nextPass.textContent = "\u2014";
+    els.nextPass.title = "";
+    els.maxAlt.textContent = "\u2014";
+    els.duration.textContent = "\u2014";
+    els.passStrip.textContent = STANDBY_STRIP;
+    hideBadge();
+    els.button.disabled = true;
+    els.button.setAttribute("aria-pressed", String(state.showOnChart));
+  }
+
+  function badgeFor(pass) {
+    if (!pass) return null;
+    if (pass.visibility === "daylight") {
+      return { text: passBadgeText("daylight"), cls: "is-daylight" };
+    }
+    if (pass.visibility === "eclipsed") {
+      return { text: passBadgeText("eclipsed"), cls: "is-eclipsed" };
+    }
+    if (passIsNakedEye(pass)) {
+      return { text: passBadgeText("visible"), cls: "is-visible" };
+    }
+    return {
+      text: `[ VISIBLE \u00B7 MAG ${formatSignedMagnitude(pass.peakMagnitude)} ]`,
+      cls: "is-dim"
+    };
+  }
+
+  function noPassCopy() {
+    const entry = activeEntry();
+    if (!groupReady(state.activeKey)) {
+      return "Orbital elements are unavailable \u2014 flyover predictions paused.";
+    }
+    if (!state.observer) return STANDBY_PLAIN;
+    if (scanPromise) {
+      return `Scanning the next 48 hours for ${entry.label} flyovers\u2026`;
+    }
+    return entry.satIds.length > 1
+      ? `No bright ${entry.name} flyovers above 10\u00B0 are predicted here within the next 48 hours.`
+      : `No ${entry.name} flyover above 10\u00B0 is predicted here within the next 48 hours.`;
+  }
+
+  function applyPassRows(momentMs) {
+    const selected = state.selections[state.activeKey] ?? null;
+    if (!selected) {
+      resetPassRows();
+      els.passPlain.textContent = noPassCopy();
+      return;
+    }
+    const multiTarget = activeEntry().satIds.length > 1;
+    const prefix = multiTarget ? `${selected.name} \u00B7 ` : "";
+    let lead = "\u2014";
+    let clockText = "\u2014";
+    if (momentMs < selected.startMs) {
+      lead = `In ${formatPassCountdown(selected.startMs - momentMs)}`;
+      clockText = formatClock(new Date(selected.startMs)) ?? "\u2014";
+    } else if (momentMs < selected.endMs) {
+      lead = "Underway now";
+    }
+    els.nextPass.textContent =
+      clockText === "\u2014" ? `${prefix}${lead}` : `${prefix}${lead} \u00B7 ${clockText}`;
+    els.nextPass.title = new Date(selected.startMs).toISOString();
+    els.maxAlt.textContent = `${Math.round(selected.peakAltitudeDeg)}\u00B0`;
+    els.duration.textContent = formatPassCountdown(selected.durationSec * 1000);
+    els.passPlain.textContent = `${displayNameFor(state.activeKey)}: ${composePassPlain(selected)}`;
+    els.passStrip.textContent = composePassStrip(selected, formatClock);
+    const badge = badgeFor(selected);
+    els.badge.textContent = badge?.text ?? "";
+    els.badge.className = `hud-tag pass-badge${badge?.cls ? ` ${badge.cls}` : ""}`;
+    els.badge.hidden = !badge;
+    els.button.disabled = false;
+    els.button.setAttribute("aria-pressed", String(state.showOnChart));
+  }
+
+  function syncChips() {
+    for (const chip of chips) {
+      const activeChip = chip.key === state.activeKey;
+      chip.el.setAttribute("aria-pressed", String(activeChip));
+      if (typeof chip.el.classList?.toggle === "function") {
+        chip.el.classList.toggle("is-active", activeChip);
+      }
+    }
+  }
+
+  function syncTrajectory() {
+    if (!onTrajectoryToggle) return;
+    const selected = state.selections[state.activeKey] ?? null;
+    const payload =
+      state.showOnChart && selected
+        ? { name: selected.name, satId: selected.satId, track: selected.samples }
+        : null;
+    try {
+      onTrajectoryToggle(payload);
+    } catch {
+    }
+  }
+
+  async function initialize() {
+    const ids = [...new Set(SATELLITE_FLEET.flatMap((entry) => entry.satIds))];
+    const records = await Promise.all(
+      ids.map(async (satId) => {
+        try {
+          return await getTle(satId);
+        } catch {
+          return null;
+        }
+      })
+    );
+    if (state.destroyed) return;
+    ids.forEach((satId, index) => {
+      const record = records[index];
+      const linesValid = Boolean(record && validateTleLines(satId, record.line1, record.line2));
+      state.targets.set(satId, {
+        satId,
+        name: linesValid ? record.name ?? defaultTargetName(satId) : null,
+        satrec: linesValid ? createSatrec(record.line1, record.line2) : null
+      });
+    });
+    state.targetsReady = true;
+    tick();
+  }
+
+  function yieldToBrowser() {
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  function performScan(force = false) {
+    if (state.destroyed || !state.observer || !state.targetsReady) return Promise.resolve();
+    if (scanPromise) return scanPromise;
+    const momentMs = getTime().getTime();
+    if (!force && momentMs - state.lastScanAttemptMs < PASS_RESCAN_MIN_GAP_MS) {
+      return Promise.resolve();
+    }
+    state.lastScanAttemptMs = momentMs;
+    const keyAtStart = state.scanKey;
+    scanPromise = (async () => {
+      try {
+        const observerSpec = {
+          latDeg: state.observer.latDeg,
+          lonDeg: state.observer.lonDeg,
+          elevationKm: state.observer.elevationKm
+        };
+        const startDate = new Date(momentMs);
+        const collected = {};
+        for (const entry of SATELLITE_FLEET) {
+          const merged = [];
+          for (const satId of entry.satIds) {
+            const record = targetRecord(satId);
+            if (!record?.satrec) continue;
+            const found = findSatellitePasses(record.satrec, observerSpec, {
+              startDate,
+              maxPasses: FLEET_MAX_PASSES_PER_TARGET
+            });
+            for (const pass of found) {
+              merged.push({ ...pass, satId, name: record.name });
+            }
+            await yieldToBrowser();
+            if (state.destroyed || keyAtStart !== state.scanKey) return;
+          }
+          merged.sort((a, b) => a.startMs - b.startMs);
+          collected[entry.key] = merged;
+        }
+        if (state.destroyed || keyAtStart !== state.scanKey) return;
+        state.passes = collected;
+        for (const entry of SATELLITE_FLEET) {
+          state.selections[entry.key] = selectDisplayPass(collected[entry.key], momentMs, {
+            preferNakedEye: true
+          });
+        }
+        applyPassRows(getTime().getTime());
+        syncTrajectory();
+      } catch {
+        if (!state.destroyed) {
+          resetPassRows();
+          els.passPlain.textContent = "Flyover prediction failed \u2014 retrying shortly.";
+        }
+      } finally {
+        scanPromise = null;
+      }
+    })();
+    return scanPromise;
+  }
+
+  function needsScan(momentMs) {
+    if (!state.observer || !state.targetsReady) return false;
+    const active = state.passes[state.activeKey];
+    if (!active || !active.length) return true;
+    const last = active[active.length - 1];
+    if (last && last.endMs <= momentMs) return true;
+    const selected = state.selections[state.activeKey];
+    if (selected && selected.endMs <= momentMs) return true;
+    return momentMs - state.lastScanAttemptMs >= rescanIntervalMs;
+  }
+
+  async function pollFallback() {
+    if (state.fetchingFallback) return;
+    state.fetchingFallback = true;
+    try {
+      const position = await fetchIssLivePosition(fetchImpl);
+      if (state.destroyed) return;
+      if (!position) {
+        state.fallbackNextPollAtMs = now().getTime() + FALLBACK_POLL_MS;
+        if (!state.position) {
+          renderMessage(
+            "The live position feed is unreachable right now \u2014 retrying shortly.",
+            "[ OFFLINE ]"
+          );
+        }
+        return;
+      }
+      state.position = position;
+      state.mode = "fallback";
+      state.track = [];
+      renderPosition("[ LIVE FEED ]", composeFleetPlain(position, displayNameFor("iss")));
+    } finally {
+      state.fetchingFallback = false;
+    }
+  }
+
+  function tick() {
+    if (state.destroyed) return;
+    if (doc.hidden === true) return;
+    const moment = getTime();
+    if (!isValidDate(moment)) return;
+    const momentMs = moment.getTime();
+    if (state.observer && needsScan(momentMs)) performScan(false);
+
+    if (state.activeKey === "iss" && state.fallbackMode) {
+      if (!state.fetchingFallback && momentMs >= state.fallbackNextPollAtMs) pollFallback();
+      applyPassRows(momentMs);
+      return;
+    }
+
+    let rendered = false;
+    for (const candidate of liveCandidates()) {
+      const position = propagateToGeodetic(candidate.satrec, moment);
+      if (!position) continue;
+      state.position = position;
+      state.groupChoiceId = activeEntry().satIds.length > 1 ? candidate.satId : null;
+      state.mode = "sgp4";
+      state.track = sampleGroundTrack(candidate.satrec, moment);
+      renderPosition("[ SGP4 ]", composeFleetPlain(position, displayNameFor(state.activeKey)));
+      rendered = true;
+      break;
+    }
+    if (!rendered) {
+      if (state.activeKey === "iss" && targetRecord(ISS_SATID)?.satrec) {
+        state.mode = "fallback";
+        enterIssFallback(
+          "Live SGP4 propagation failed \u2014 switching to the backup position feed."
+        );
+      } else if (state.targetsReady && !groupReady(state.activeKey)) {
+        state.mode = "unavailable";
+        renderPositionStandby(
+          `Orbital elements for ${activeEntry().label} are unavailable right now \u2014 live tracking paused.`,
+          "[ UNAVAILABLE ]"
+        );
+      } else {
+        state.mode = "standby";
+        renderPositionStandby(
+          "Waiting for orbital elements to compute the spacecraft's position.",
+          "[ STANDBY ]"
+        );
+      }
+    }
+    applyPassRows(momentMs);
+  }
+
+  function setTarget(key) {
+    if (state.destroyed || !fleetByKey.has(key) || key === state.activeKey) return;
+    state.activeKey = key;
+    state.fallbackMode = false;
+    state.fallbackNextPollAtMs = 0;
+    syncChips();
+    tick();
+    syncTrajectory();
+  }
+
+  function enterIssFallback(message) {
+    state.fallbackMode = true;
+    state.fallbackNextPollAtMs = now().getTime();
+    if (message) renderMessage(message, "[ LIVE FEED ]");
+    pollFallback();
+  }
+
+  function onButtonClick() {
+    if (els.button.disabled) return;
+    state.showOnChart = !state.showOnChart;
+    els.button.setAttribute("aria-pressed", String(state.showOnChart));
+    syncTrajectory();
+  }
+
+  function onLocationChange(event) {
+    applyLocation(event?.detail);
+  }
+
+  function applyLocation(record) {
+    const lat = Number(record?.lat);
+    const lon = Number(record?.lon);
+    const valid = Number.isFinite(lat) && Number.isFinite(lon);
+    const elevation = Number.isFinite(Number(record?.elevation)) ? Number(record.elevation) : 0;
+    const key = valid ? `${lat},${lon},${elevation}` : "";
+    if (key === state.scanKey) return;
+    state.scanKey = key;
+    state.passes = {};
+    state.selections = {};
+    state.showOnChart = false;
+    if (!valid) {
+      state.observer = null;
+      resetPassRows();
+      els.passPlain.textContent = STANDBY_PLAIN;
+      syncTrajectory();
+      return;
+    }
+    state.observer = { latDeg: lat, lonDeg: lon, elevationKm: elevation / 1000 };
+    resetPassRows();
+    els.button.setAttribute("aria-pressed", "false");
+    els.passPlain.textContent = `Scanning the next 48 hours for ${activeEntry().label} flyovers\u2026`;
+    performScan(true);
+  }
+
+  for (const chip of chips) {
+    chip.handler = () => setTarget(chip.key);
+    if (typeof chip.el.addEventListener === "function") {
+      chip.el.addEventListener("click", chip.handler);
+    }
+  }
+  els.button.addEventListener("click", onButtonClick);
+  if (typeof doc.addEventListener === "function") {
+    doc.addEventListener("locationchange", onLocationChange);
+  }
+
+  const timerId =
+    typeof win.setInterval === "function" ? win.setInterval(tick, PASS_TICK_MS) : null;
+
+  syncChips();
+  renderPositionStandby(
+    "Waiting for orbital elements to compute the spacecraft's position.",
+    "[ STANDBY ]"
+  );
+  resetPassRows();
+  els.passPlain.textContent = STANDBY_PLAIN;
+  applyLocation(loadStoredLocation());
+
+  const initPromise = initialize();
+
+  return {
+    whenReady: initPromise,
+    tick,
+    refresh: () => performScan(true),
+    applyLocation,
+    setTarget,
+    getSelection: () => state.selections[state.activeKey] ?? null,
+    getState: () => ({
+      activeKey: state.activeKey,
+      mode: state.mode,
+      targetsReady: state.targetsReady,
+      readyGroups: SATELLITE_FLEET.filter((entry) => groupReady(entry.key)).map((entry) => entry.key),
+      positionPresent: Boolean(state.position),
+      passCount: (state.passes[state.activeKey] ?? []).length,
+      selectedVisibility: state.selections[state.activeKey]?.visibility ?? null,
+      nakedEyeSelected: passIsNakedEye(state.selections[state.activeKey]),
+      showOnChart: state.showOnChart,
+      scanning: Boolean(scanPromise),
+      fallbackMode: state.fallbackMode
+    }),
+    destroy() {
+      if (state.destroyed) return;
+      state.destroyed = true;
+      if (timerId !== null && typeof win.clearInterval === "function") win.clearInterval(timerId);
+      if (typeof doc.removeEventListener === "function") {
+        doc.removeEventListener("locationchange", onLocationChange);
+      }
+      if (typeof els.button.removeEventListener === "function") {
+        els.button.removeEventListener("click", onButtonClick);
+      }
+      for (const chip of chips) {
+        if (chip.handler && typeof chip.el.removeEventListener === "function") {
+          chip.el.removeEventListener("click", chip.handler);
+        }
       }
     }
   };
