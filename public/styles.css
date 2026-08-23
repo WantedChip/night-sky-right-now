@@ -1757,5 +1757,26 @@ main > .empty-note {
   }
 }
 
+.offline-banner {
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: 80;
+  padding: var(--space-2) var(--space-4) calc(var(--space-2) + env(safe-area-inset-top, 0px));
+  background-color: var(--color-bg-void);
+  border-bottom: var(--hairline) solid var(--color-celestial-gold);
+  color: var(--color-celestial-gold);
+  font-family: var(--font-telemetry);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 1.45;
+  text-align: center;
+  pointer-events: none;
+}
+
+.offline-banner[hidden] {
+  display: none;
+}
+
 
 

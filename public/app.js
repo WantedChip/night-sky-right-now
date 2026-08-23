@@ -1372,6 +1372,51 @@ function bootstrapOrientation(doc, skyView) {
   });
 }
 
+export const SERVICE_WORKER_SCRIPT_URL = "./sw.js";
+
+export function registerServiceWorker(win = window, options = {}) {
+  const nav = win && win.navigator;
+  if (!nav || !nav.serviceWorker || typeof nav.serviceWorker.register !== "function") {
+    return null;
+  }
+  const scriptUrl =
+    typeof options.scriptUrl === "string" ? options.scriptUrl : SERVICE_WORKER_SCRIPT_URL;
+  const onSuccess = typeof options.onSuccess === "function" ? options.onSuccess : () => {};
+  const onError = typeof options.onError === "function" ? options.onError : () => {};
+  win.addEventListener("load", () => {
+    nav.serviceWorker.register(scriptUrl, { type: "module" }).then(onSuccess, onError);
+  });
+  return { scriptUrl };
+}
+
+export function initOfflineBanner(doc = document, win = doc ? doc.defaultView : null, options = {}) {
+  if (!doc || !win) return null;
+  const banner = doc.getElementById("offline-banner");
+  if (!banner) return null;
+  const onChange = typeof options.onChange === "function" ? options.onChange : () => {};
+  let lastKnownOnline = null;
+  const apply = (online) => {
+    const next = Boolean(online);
+    if (next === lastKnownOnline) return;
+    lastKnownOnline = next;
+    if (next) banner.setAttribute("hidden", "");
+    else banner.removeAttribute("hidden");
+    onChange(next);
+  };
+  apply(Boolean(win.navigator && win.navigator.onLine));
+  const handleOffline = () => apply(false);
+  const handleOnline = () => apply(true);
+  win.addEventListener("offline", handleOffline);
+  win.addEventListener("online", handleOnline);
+  return {
+    setOnline: apply,
+    dispose() {
+      win.removeEventListener("offline", handleOffline);
+      win.removeEventListener("online", handleOnline);
+    }
+  };
+}
+
 export function initApp(doc = document) {
   const win = doc.defaultView;
   if (!win) return null;
@@ -1477,7 +1522,10 @@ export function initApp(doc = document) {
     });
   }
 
-  return { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet, spaceWeather, skyClarity, stargazeScore, orientation };
+  const offlineBanner = initOfflineBanner(doc, win);
+  const serviceWorker = registerServiceWorker(win);
+
+  return { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet, spaceWeather, skyClarity, stargazeScore, orientation, offlineBanner, serviceWorker };
 }
 
 if (
