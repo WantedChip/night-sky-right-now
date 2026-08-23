@@ -117,20 +117,58 @@
           </div>
         </article>
 
-        <article class="card card--hoverable" id="card-sun-moon" aria-labelledby="sun-moon-title">
+        <article class="card card--hoverable" id="card-sun-twilight" aria-labelledby="sun-twilight-title">
           <header class="card-header">
-            <h2 class="card-title" id="sun-moon-title">Sun &amp; Moon</h2>
-            <span class="hud-tag">[ Solar · Lunar ]</span>
+            <h2 class="card-title" id="sun-twilight-title">Sun &amp; Twilight</h2>
+            <span class="hud-tag">[ Solar · Twilight ]</span>
           </header>
           <div class="card-body">
             <dl class="kv-list">
               <dt>Sunrise</dt><dd class="telemetry" id="sunrise-value">—</dd>
               <dt>Sunset</dt><dd class="telemetry" id="sunset-value">—</dd>
-              <dt>Moonrise</dt><dd class="telemetry" id="moonrise-value">—</dd>
-              <dt>Illumination</dt><dd class="telemetry" id="moon-illum-value">—</dd>
+              <dt>Darkness starts</dt><dd class="telemetry" id="darkness-start-value">—</dd>
+              <dt>Darkness ends</dt><dd class="telemetry" id="darkness-end-value">—</dd>
             </dl>
+            <div class="twilight-bar" id="twilight-bar" role="img" aria-label="Tonight's twilight timeline appears once your location is set.">
+              <span class="twilight-seg twilight-seg--day" data-stage="day"></span>
+              <span class="twilight-seg twilight-seg--civil" data-stage="civil"></span>
+              <span class="twilight-seg twilight-seg--nautical" data-stage="nautical"></span>
+              <span class="twilight-seg twilight-seg--astro" data-stage="astro"></span>
+              <span class="twilight-seg twilight-seg--dawn" data-stage="dawn"></span>
+            </div>
+            <p class="plain-line" id="dark-window-plain">Twilight stages appear once your location is set.</p>
+            <p class="telemetry-normal telemetry-strip" id="twilight-strip">DAY — · CIVIL — · NAUTICAL — · DARK —</p>
+          </div>
+        </article>
+
+        <article class="card card--hoverable" id="card-moon-phase" aria-labelledby="moon-phase-title">
+          <header class="card-header">
+            <h2 class="card-title" id="moon-phase-title">Moon</h2>
+            <span class="hud-tag">[ Lunar Phase ]</span>
+          </header>
+          <div class="card-body">
+            <div class="moon-body">
+              <svg class="moon-vis" viewBox="0 0 96 96" role="img" aria-labelledby="moon-vis-title" focusable="false">
+                <title id="moon-vis-title">Moon phase visualizer showing current illumination geometry</title>
+                <circle class="moon-disc" cx="48" cy="48" r="43"></circle>
+                <path class="moon-lit" id="moon-lit-path" d=""></path>
+              </svg>
+              <div class="moon-readout">
+                <p class="moon-illum telemetry-hero" id="moon-illum-value">—<span class="sr-only"> illumination pending location setup</span></p>
+                <p class="moon-phase-name" id="moon-phase-name">Awaiting location</p>
+              </div>
+            </div>
+            <dl class="kv-list">
+              <dt>Moonrise</dt><dd class="telemetry" id="moonrise-value">—</dd>
+              <dt>Moonset</dt><dd class="telemetry" id="moonset-value">—</dd>
+              <dt>Peak altitude</dt><dd class="telemetry" id="moon-peak-alt">—</dd>
+            </dl>
+            <div class="countdown-row" id="moon-countdowns" aria-label="Next lunar phase countdowns">
+              <span class="countdown-chip" id="next-full-chip">FULL MOON —</span>
+              <span class="countdown-chip" id="next-new-chip">NEW MOON —</span>
+            </div>
             <p class="plain-line" id="moon-plain">Moon phase information appears once your location is set.</p>
-            <p class="telemetry-normal telemetry-strip" id="moon-phase-strip">PHASE — · ALT —</p>
+            <p class="telemetry-normal telemetry-strip" id="moon-phase-strip">PHASE — · AGE — · ALT — · AZ —</p>
           </div>
         </article>
 
@@ -284,6 +322,6 @@
   </footer>
 
   <div id="a11y-live-region" aria-live="polite" aria-atomic="true" class="sr-only"></div>
-  <script type="module" src="./lib/location.js"></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

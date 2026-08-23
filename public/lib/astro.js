@@ -5,6 +5,7 @@ import {
   Horizon,
   Illumination,
   MoonPhase,
+  SearchMoonPhase,
   SearchRiseSet,
   SearchAltitude,
   SearchHourAngle
@@ -36,6 +37,8 @@ const SEARCH_LIMIT_DAYS = 1;
 const NEW_MOON_SCAN_SPAN_DAYS = 31;
 const NEW_MOON_SCAN_STEP_MS = MS_PER_DAY;
 const BISECTION_ITERATIONS = 45;
+const MOON_RISE_SET_LIMIT_DAYS = 2;
+const MOON_PHASE_SEARCH_LIMIT_DAYS = 40;
 
 function forwardDelta(fromDeg, toDeg) {
   let delta = (toDeg - fromDeg) % 360;
@@ -184,4 +187,26 @@ export function getVisibleBodies(date, observer) {
     .map((name) => getBodyPosition(name, date, observer))
     .filter((position) => position.altitude > 0)
     .sort((a, b) => a.visualMagnitude - b.visualMagnitude);
+}
+
+export function getMoonRiseSet(date, observer) {
+  const time = normalizeDate(date);
+  const rise = astroTimeToDate(SearchRiseSet(Body.Moon, observer, +1, time, MOON_RISE_SET_LIMIT_DAYS));
+  const set = astroTimeToDate(SearchRiseSet(Body.Moon, observer, -1, time, MOON_RISE_SET_LIMIT_DAYS));
+  return { rise, set };
+}
+
+export function getMoonTransit(date, observer) {
+  const time = normalizeDate(date);
+  const transit = SearchHourAngle(Body.Moon, observer, 0, time);
+  const peak = getBodyPosition("Moon", transit.time.date, observer);
+  return { time: transit.time.date, altitude: peak.altitude };
+}
+
+export function getNextMoonPhases(date) {
+  const time = normalizeDate(date);
+  return {
+    fullMoon: astroTimeToDate(SearchMoonPhase(180, time, MOON_PHASE_SEARCH_LIMIT_DAYS)),
+    newMoon: astroTimeToDate(SearchMoonPhase(0, time, MOON_PHASE_SEARCH_LIMIT_DAYS))
+  };
 }

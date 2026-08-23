@@ -986,3 +986,105 @@ main > .empty-note {
   }
 }
 
+.twilight-bar {
+  display: flex;
+  height: 12px;
+  margin-top: var(--space-3);
+  overflow: hidden;
+  background-color: var(--color-bg-void);
+  border: var(--hairline) solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.twilight-seg {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.twilight-seg--day {
+  background-color: var(--color-celestial-amber);
+}
+
+.twilight-seg--civil {
+  background-color: color-mix(in srgb, var(--color-celestial-amber) 55%, transparent);
+}
+
+.twilight-seg--nautical {
+  background-color: color-mix(in srgb, var(--color-nebula-violet) 45%, transparent);
+}
+
+.twilight-seg--astro {
+  background-color: color-mix(in srgb, var(--color-nebula-violet) 14%, var(--color-bg-void));
+}
+
+.twilight-seg--dawn {
+  background-color: color-mix(in srgb, var(--color-celestial-amber) 78%, transparent);
+}
+
+.twilight-seg.is-now {
+  box-shadow: inset 0 0 0 2px var(--color-text-secondary);
+}
+
+.moon-body {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.moon-vis {
+  width: 88px;
+  height: 88px;
+  flex: none;
+}
+
+.moon-disc {
+  fill: var(--color-surface-active);
+  stroke: var(--color-border-default);
+  stroke-width: 1;
+}
+
+.moon-lit {
+  fill: var(--color-celestial-gold);
+}
+
+.moon-readout {
+  min-width: 0;
+}
+
+.moon-illum {
+  color: var(--color-celestial-gold);
+}
+
+.moon-phase-name {
+  margin-top: var(--space-1);
+  color: var(--color-text-muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.countdown-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-top: var(--space-3);
+}
+
+.countdown-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-1) var(--space-2);
+  background-color: var(--color-surface-active);
+  border: var(--hairline) solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  font-family: var(--font-telemetry);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+}
+
