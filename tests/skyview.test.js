@@ -8,7 +8,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const skyviewUrl = pathToFileURL(path.join(ROOT, 'public', 'lib', 'skyview.js')).href;
 const vendorUrl = pathToFileURL(path.join(ROOT, 'public', 'lib', 'vendor', 'astronomy-engine.js')).href;
 
-const { normalizeBearing, projectHorizontal, starRadius, starAlpha, equatorialToHorizontal, illuminatedFraction, brightLimbUnitVector, linkConstellationStars, createSkyView, springEase, pickTapTarget, validateRadiantMarker, TAP_PROXIMITY_RADIUS_PX, TOUCH_SLOP_PX, RETICLE_ANIMATION_MS }
+const { normalizeBearing, projectHorizontal, starRadius, starAlpha, equatorialToHorizontal, illuminatedFraction, brightLimbUnitVector, linkConstellationStars, createSkyView, springEase, pickTapTarget, validateRadiantMarker, validatePassTrack, TAP_PROXIMITY_RADIUS_PX, TOUCH_SLOP_PX, RETICLE_ANIMATION_MS }
   = await import(skyviewUrl);
 const { Observer, MakeTime, VectorFromSphere, Rotation_EQJ_HOR, RotateVector, HorizonFromVector }
   = await import(vendorUrl);
@@ -365,5 +365,59 @@ describe('radiant marker validation', () => {
     assert.throws(() => validateRadiantMarker({ name: 'X', raDeg: Number.NaN, decDeg: 0 }), TypeError);
     assert.throws(() => validateRadiantMarker({ name: 'X', raDeg: 10, decDeg: -90.5 }), TypeError);
     assert.throws(() => validateRadiantMarker({ name: 'X', raDeg: 10, decDeg: 90.5 }), TypeError);
+  });
+});
+
+describe('pass track validation', () => {
+  const goodTrack = () => [
+    { timeMs: 1000, azimuth: 315, altitude: 10 },
+    { timeMs: 2000, azimuth: 0, altitude: 45 },
+    { timeMs: 3000, azimuth: 45, altitude: 10 }
+  ];
+
+  it('passes null through for clearing and normalizes wrapped azimuths', () => {
+    assert.equal(validatePassTrack(null), null);
+    assert.equal(validatePassTrack(undefined), null);
+    assert.deepEqual(validatePassTrack(goodTrack()), goodTrack());
+    const wrapped = validatePassTrack([
+      { timeMs: 1, azimuth: -90, altitude: 0 },
+      { timeMs: 2, azimuth: 450, altitude: 5 }
+    ]);
+    assert.equal(wrapped[0].azimuth, 270);
+    assert.equal(wrapped[1].azimuth, 90);
+    assert.notEqual(wrapped[0], goodTrack()[0], 'returns sanitized copies');
+  });
+
+  it('rejects malformed trajectories with typed errors', () => {
+    assert.throws(() => validatePassTrack('trajectory'), TypeError);
+    assert.throws(() => validatePassTrack([42]), TypeError);
+    assert.throws(() => validatePassTrack([]), TypeError);
+    assert.throws(() => validatePassTrack([goodTrack()[0]]), TypeError);
+    assert.throws(() => validatePassTrack([{ timeMs: 1 }, { timeMs: 2 }]), TypeError);
+    assert.throws(() =>
+      validatePassTrack([
+        { timeMs: -5, azimuth: 0, altitude: 10 },
+        { timeMs: 2, azimuth: 0, altitude: 12 }
+      ]), TypeError);
+    assert.throws(() =>
+      validatePassTrack([
+        { timeMs: 1, azimuth: Number.NaN, altitude: 10 },
+        { timeMs: 2, azimuth: 0, altitude: 12 }
+      ]), TypeError);
+    assert.throws(() =>
+      validatePassTrack([
+        { timeMs: 1, azimuth: 0, altitude: -90.5 },
+        { timeMs: 2, azimuth: 0, altitude: 12 }
+      ]), TypeError);
+    assert.throws(() =>
+      validatePassTrack([
+        { timeMs: 500, azimuth: 0, altitude: 10 },
+        { timeMs: 500, azimuth: 0, altitude: 12 }
+      ]), TypeError);
+    assert.throws(() =>
+      validatePassTrack([
+        { timeMs: 900, azimuth: 0, altitude: 10 },
+        { timeMs: 500, azimuth: 0, altitude: 12 }
+      ]), TypeError);
   });
 });

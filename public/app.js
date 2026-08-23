@@ -18,7 +18,7 @@ import {
 } from "./lib/events.js";
 import { loadStoredLocation } from "./lib/location.js";
 import { createTleCache } from "./lib/tle-cache.js";
-import { createIssTracker } from "./lib/satellites.js";
+import { createIssTracker, createIssPassPlanner } from "./lib/satellites.js";
 
 const REFRESH_INTERVAL_MS = 30000;
 const MINUTE_MS = 60000;
@@ -1322,6 +1322,15 @@ export function initApp(doc = document) {
     : null;
   sky = doc.getElementById("sky-canvas") ? initSkyView(doc, { getTime, isFrozen }) : null;
   const issTracker = bootstrapIssTracker(doc);
+  const issPassPlanner = doc.getElementById("iss-next-pass")
+    ? createIssPassPlanner(doc, {
+        getSatrec: () => Promise.resolve(issTracker ? issTracker.getSatrec() : null),
+        getTime,
+        onTrajectoryToggle: (payload) => {
+          if (sky) sky.setPassTrack(payload ? payload.track : null);
+        }
+      })
+    : null;
   timeControl = createTimeControl(doc, {
     onAnnounce: (message) => announceToRegion(doc, win, message)
   });
@@ -1365,7 +1374,7 @@ export function initApp(doc = document) {
     });
   }
 
-  return { dashboard, sky, timeControl, issTracker };
+  return { dashboard, sky, timeControl, issTracker, issPassPlanner };
 }
 
 if (

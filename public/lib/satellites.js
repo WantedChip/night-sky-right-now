@@ -2,10 +2,16 @@ import {
   degreesLat,
   degreesLong,
   eciToGeodetic,
+  ecfToEci,
+  eciToEcf,
+  ecfToLookAngles,
+  geodeticToEcf,
   gstime,
+  jday,
   propagate,
   twoline2satrec
 } from "./vendor/satellite.js";
+import { loadStoredLocation } from "./location.js";
 import { validateTleLines } from "./tle-cache.js";
 
 export const ISS_SATID = 25544;
@@ -18,8 +24,25 @@ export const TRACK_MINUTES_AHEAD = 20;
 export const TRACK_STEP_SEC = 30;
 export const HEADING_PROBE_SEC = 15;
 export const EARTH_MEAN_RADIUS_KM = 6371;
+export const PASS_HORIZON_HOURS = 48;
+export const PASS_STEP_SEC = 10;
+export const PASS_MIN_ALT_DEG = 10;
+export const PASS_TWILIGHT_SUN_ALT_DEG = -6;
+export const PASS_REF_RANGE_KM = 1000;
+export const PASS_REF_MAGNITUDE = -2.25;
+export const PASS_VISIBLE_MIN_SAMPLES = 2;
+export const PASS_TICK_MS = 1000;
+export const PASS_RESCAN_INTERVAL_MS = 300000;
+export const PASS_RESCAN_MIN_GAP_MS = 30000;
 
 const MINUTE_MS = 60000;
+const HOUR_MS = 3600000;
+const TWO_PI = Math.PI * 2;
+const AU_KM = 149597870.7;
+const BISECTION_ITERATIONS = 32;
+const CULMINATION_ITERATIONS = 48;
+const MAG_FLOOR = -8;
+const MAG_CEILING = 10;
 const DEG_PER_RAD = 180 / Math.PI;
 const MAP_WIDTH = 720;
 const MAP_HEIGHT = 360;
@@ -209,6 +232,335 @@ export function splitTrackSegments(points, maxLonJumpDeg = 180) {
   }
   if (current.length) segments.push(current);
   return segments;
+}
+
+export function observerGd(latDeg, lonDeg, elevationKm = 0) {
+  if (!Number.isFinite(latDeg) || latDeg < -90 || latDeg > 90) return null;
+  if (!Number.isFinite(lonDeg)) return null;
+  const heightKm = Number.isFinite(elevationKm) ? elevationKm : 0;
+  return {
+    latitude: latDeg / DEG_PER_RAD,
+    longitude: normalizeLongitudeDeg(lonDeg) / DEG_PER_RAD,
+    height: heightKm
+  };
+}
+
+export function sunStateKm(date) {
+  if (!isValidDate(date)) return null;
+  try {
+    const julianDate = jday(date);
+    const centuries = (julianDate - 2451545) / 36525;
+    let meanLongitudeDeg = (280.46 + 36000.772 * centuries) % 360;
+    if (meanLongitudeDeg < 0) meanLongitudeDeg += 360;
+    let meanAnomalyDeg = (357.528 + 35999.0503 * centuries) % 360;
+    if (meanAnomalyDeg < 0) meanAnomalyDeg += 360;
+    const meanAnomalyRad = meanAnomalyDeg / DEG_PER_RAD;
+    const eclipticLongitudeRad =
+      (meanLongitudeDeg +
+        1.915 * Math.sin(meanAnomalyRad) +
+        0.02 * Math.sin(2 * meanAnomalyRad)) /
+      DEG_PER_RAD;
+    const obliquityRad = (23.439 - 0.013 * centuries) / DEG_PER_RAD;
+    const distanceAu =
+      1.00014 - 0.01671 * Math.cos(meanAnomalyRad) - 0.00014 * Math.cos(2 * meanAnomalyRad);
+    const radiusKm = distanceAu * AU_KM;
+    const x = radiusKm * Math.cos(eclipticLongitudeRad);
+    const y = radiusKm * Math.cos(obliquityRad) * Math.sin(eclipticLongitudeRad);
+    const z = radiusKm * Math.sin(obliquityRad) * Math.sin(eclipticLongitudeRad);
+    if (![x, y, z].every(Number.isFinite)) return null;
+    let rightAscensionDeg = Math.atan2(y, x) * DEG_PER_RAD;
+    rightAscensionDeg = ((rightAscensionDeg % 360) + 360) % 360;
+    const declinationDeg =
+      Math.asin(Math.max(-1, Math.min(1, z / radiusKm))) * DEG_PER_RAD;
+    return { x, y, z, rightAscensionDeg, declinationDeg };
+  } catch {
+    return null;
+  }
+}
+
+export function satelliteSunlit(positionKm, sunPositionKm) {
+  if (
+    !positionKm || !sunPositionKm ||
+    ![positionKm.x, positionKm.y, positionKm.z].every(Number.isFinite) ||
+    ![sunPositionKm.x, sunPositionKm.y, sunPositionKm.z].every(Number.isFinite)
+  ) {
+    return null;
+  }
+  const dot =
+    positionKm.x * sunPositionKm.x +
+    positionKm.y * sunPositionKm.y +
+    positionKm.z * sunPositionKm.z;
+  if (dot >= 0) return true;
+  const sunLengthSq =
+    sunPositionKm.x * sunPositionKm.x +
+    sunPositionKm.y * sunPositionKm.y +
+    sunPositionKm.z * sunPositionKm.z;
+  const alongSq = (dot * dot) / sunLengthSq;
+  const radiusSq =
+    positionKm.x * positionKm.x +
+    positionKm.y * positionKm.y +
+    positionKm.z * positionKm.z;
+  const perpendicularSq = radiusSq - alongSq;
+  return perpendicularSq >= EARTH_MEAN_RADIUS_KM * EARTH_MEAN_RADIUS_KM;
+}
+
+export function sunAltitudeDeg(date, gd) {
+  if (!isValidDate(date) || !gd || !Number.isFinite(gd.latitude) || !Number.isFinite(gd.longitude)) {
+    return null;
+  }
+  try {
+    const sun = sunStateKm(date);
+    if (!sun) return null;
+    const lst = gstime(date) + gd.longitude;
+    let hourAngle = lst - sun.rightAscensionDeg / DEG_PER_RAD;
+    hourAngle %= TWO_PI;
+    if (hourAngle > Math.PI) hourAngle -= TWO_PI;
+    else if (hourAngle < -Math.PI) hourAngle += TWO_PI;
+    const decl = sun.declinationDeg / DEG_PER_RAD;
+    const sinAltitude =
+      Math.sin(gd.latitude) * Math.sin(decl) +
+      Math.cos(gd.latitude) * Math.cos(decl) * Math.cos(hourAngle);
+    return Math.asin(Math.max(-1, Math.min(1, sinAltitude))) * DEG_PER_RAD;
+  } catch {
+    return null;
+  }
+}
+
+export function estimateVisualMagnitude(rangeKm, phaseAngleRad) {
+  if (!Number.isFinite(rangeKm) || rangeKm <= 0 || !Number.isFinite(phaseAngleRad)) return null;
+  const beta = Math.min(Math.PI, Math.max(0, phaseAngleRad));
+  const illum = Math.max(
+    (Math.sin(beta) + (Math.PI - beta) * Math.cos(beta)) / Math.PI,
+    1e-4
+  );
+  const magnitude =
+    PASS_REF_MAGNITUDE +
+    5 * Math.log10(Math.max(rangeKm, 1) / PASS_REF_RANGE_KM) -
+    2.5 * Math.log10(illum);
+  return Math.min(MAG_CEILING, Math.max(MAG_FLOOR, magnitude));
+}
+
+function observerEciKm(gd, gmst) {
+  return ecfToEci(geodeticToEcf(gd), gmst);
+}
+
+function phaseAngleRad(satKm, obsKm, sunKm) {
+  const aX = sunKm.x - satKm.x;
+  const aY = sunKm.y - satKm.y;
+  const aZ = sunKm.z - satKm.z;
+  const bX = obsKm.x - satKm.x;
+  const bY = obsKm.y - satKm.y;
+  const bZ = obsKm.z - satKm.z;
+  const denominator = Math.hypot(aX, aY, aZ) * Math.hypot(bX, bY, bZ);
+  if (!(denominator > 0)) return null;
+  const cosine = (aX * bX + aY * bY + aZ * bZ) / denominator;
+  return Math.acos(Math.max(-1, Math.min(1, cosine)));
+}
+
+function samplePassPoint(satrec, date, gd) {
+  if (!satrec || !isValidDate(date)) return null;
+  try {
+    const gmst = gstime(date);
+    const result = propagate(satrec, date);
+    if (!result || !result.position || satrec.error) return null;
+    const position = result.position;
+    if (![position.x, position.y, position.z].every(Number.isFinite)) return null;
+    const look = ecfToLookAngles(gd, eciToEcf(position, gmst));
+    const azimuthDeg = ((look.azimuth * DEG_PER_RAD) % 360 + 360) % 360;
+    const altitudeDeg = look.elevation * DEG_PER_RAD;
+    const rangeKm = look.rangeSat;
+    if (![azimuthDeg, altitudeDeg, rangeKm].every(Number.isFinite)) return null;
+    const sun = sunStateKm(date);
+    if (!sun) return null;
+    const sunlit = satelliteSunlit(position, sun);
+    const sunAltDeg = sunAltitudeDeg(date, gd);
+    const observer = observerEciKm(gd, gmst);
+    const beta = phaseAngleRad(position, observer, sun);
+    if (sunlit === null || sunAltDeg === null || beta === null) return null;
+    return {
+      timeMs: date.getTime(),
+      azimuthDeg,
+      altitudeDeg,
+      rangeKm,
+      sunlit,
+      sunAltDeg,
+      magnitude: estimateVisualMagnitude(rangeKm, beta)
+    };
+  } catch {
+    return null;
+  }
+}
+
+function sampleAltitudeOnly(satrec, dateMs, gd) {
+  try {
+    const date = new Date(dateMs);
+    const result = propagate(satrec, date);
+    if (!result || !result.position || satrec.error) return null;
+    const look = ecfToLookAngles(gd, eciToEcf(result.position, gstime(date)));
+    const altitudeDeg = look.elevation * DEG_PER_RAD;
+    return Number.isFinite(altitudeDeg) ? altitudeDeg : null;
+  } catch {
+    return null;
+  }
+}
+
+function bisectCrossing(satrec, gd, loMs, hiMs, thresholdDeg, rising) {
+  let lo = loMs;
+  let hi = hiMs;
+  for (let i = 0; i < BISECTION_ITERATIONS; i++) {
+    const mid = (lo + hi) / 2;
+    const altitude = sampleAltitudeOnly(satrec, mid, gd);
+    if (altitude === null) return null;
+    if (rising ? altitude < thresholdDeg : altitude > thresholdDeg) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+function refineCulmination(satrec, gd, riseMs, setMs) {
+  let lo = riseMs;
+  let hi = setMs;
+  for (let i = 0; i < CULMINATION_ITERATIONS && hi - lo > 1; i++) {
+    const m1 = lo + (hi - lo) / 3;
+    const m2 = hi - (hi - lo) / 3;
+    const a1 = sampleAltitudeOnly(satrec, m1, gd);
+    const a2 = sampleAltitudeOnly(satrec, m2, gd);
+    if (a1 === null || a2 === null) break;
+    if (a1 < a2) lo = m1;
+    else hi = m2;
+  }
+  return (lo + hi) / 2;
+}
+
+export function classifyPassSamples(samples, twilightSunAltDeg = PASS_TWILIGHT_SUN_ALT_DEG) {
+  if (!Array.isArray(samples)) throw new TypeError("Pass samples must be an array.");
+  if (!samples.length) return null;
+  let good = 0;
+  let daylight = 0;
+  let eclipseDark = 0;
+  let lit = 0;
+  for (const sample of samples) {
+    if (!sample || typeof sample !== "object" ||
+        typeof sample.sunlit !== "boolean" || !Number.isFinite(sample.sunAltDeg)) {
+      throw new TypeError("Each pass sample requires boolean sunlit and finite sunAltDeg.");
+    }
+    const darkEnough = sample.sunAltDeg < twilightSunAltDeg;
+    if (sample.sunlit) lit++;
+    if (!darkEnough) daylight++;
+    else if (!sample.sunlit) eclipseDark++;
+    else good++;
+  }
+  const total = samples.length;
+  return {
+    visibility:
+      good >= PASS_VISIBLE_MIN_SAMPLES ? "visible" : daylight >= eclipseDark ? "daylight" : "eclipsed",
+    visibleFraction: good / total,
+    sunlitFraction: lit / total
+  };
+}
+
+function buildPass(satrec, gd, runPoints, belowMs, minAltDeg, stepMs) {
+  if (runPoints.length < 2) return null;
+  const riseLo = runPoints[0].timeMs - stepMs;
+  const riseHi = runPoints[0].timeMs;
+  const setLo = runPoints[runPoints.length - 1].timeMs;
+  const setHi = belowMs;
+  const riseBelow = sampleAltitudeOnly(satrec, riseLo, gd);
+  const setAbove = sampleAltitudeOnly(satrec, setLo, gd);
+  const setBelow = sampleAltitudeOnly(satrec, setHi, gd);
+  if (
+    riseBelow === null || setAbove === null || setBelow === null ||
+    !(riseBelow < minAltDeg) || !(setAbove >= minAltDeg) || !(setBelow < minAltDeg)
+  ) {
+    return null;
+  }
+  const startMs = bisectCrossing(satrec, gd, riseLo, riseHi, minAltDeg, true);
+  const endMs = bisectCrossing(satrec, gd, setLo, setHi, minAltDeg, false);
+  if (startMs === null || endMs === null || endMs <= startMs) return null;
+  const peakMs = refineCulmination(satrec, gd, startMs, endMs);
+  const samples = [];
+  for (let t = Math.round(startMs); t < endMs; t += stepMs) {
+    const point = samplePassPoint(satrec, new Date(t), gd);
+    if (point) samples.push(point);
+  }
+  const endpoint = samplePassPoint(satrec, new Date(endMs), gd);
+  if (endpoint) samples.push(endpoint);
+  if (samples.length < 2) return null;
+  let classification;
+  try {
+    classification = classifyPassSamples(samples);
+  } catch {
+    return null;
+  }
+  if (!classification) return null;
+  const peakPoint = samplePassPoint(satrec, new Date(peakMs), gd) || samples[0];
+  let peakMagnitude = Infinity;
+  for (const sample of samples) {
+    const darkEnough = sample.sunAltDeg < PASS_TWILIGHT_SUN_ALT_DEG;
+    if (sample.sunlit && darkEnough) peakMagnitude = Math.min(peakMagnitude, sample.magnitude);
+  }
+  if (!Number.isFinite(peakMagnitude)) {
+    for (const sample of samples) peakMagnitude = Math.min(peakMagnitude, sample.magnitude);
+  }
+  return {
+    startMs,
+    endMs,
+    peakMs,
+    startAzimuthDeg: samples[0].azimuthDeg,
+    endAzimuthDeg: samples[samples.length - 1].azimuthDeg,
+    peakAzimuthDeg: peakPoint.azimuthDeg,
+    peakAltitudeDeg: peakPoint.altitudeDeg,
+    durationSec: (endMs - startMs) / 1000,
+    visibility: classification.visibility,
+    visibleFraction: classification.visibleFraction,
+    sunlitFraction: classification.sunlitFraction,
+    peakMagnitude,
+    samples: samples.map(({ timeMs, azimuthDeg, altitudeDeg }) => ({ timeMs, azimuthDeg, altitudeDeg }))
+  };
+}
+
+export function findSatellitePasses(
+  satrec,
+  observer,
+  {
+    startDate,
+    hoursAhead = PASS_HORIZON_HOURS,
+    stepSec = PASS_STEP_SEC,
+    minAltDeg = PASS_MIN_ALT_DEG,
+    maxPasses = 0
+  } = {}
+) {
+  if (!satrec) return [];
+  const start = isValidDate(startDate) ? startDate : new Date();
+  const gd = observerGd(observer?.latDeg, observer?.lonDeg, observer?.elevationKm);
+  if (!gd) return [];
+  const stepMs = Math.max(1000, Math.round(stepSec * 1000));
+  const endMs = start.getTime() + hoursAhead * HOUR_MS;
+  const first = samplePassPoint(satrec, start, gd);
+  if (!first) return [];
+  const passes = [];
+  let inRun = false;
+  let prevAbove = first.altitudeDeg >= minAltDeg;
+  let runPoints = [];
+  for (let t = start.getTime() + stepMs; t <= endMs; t += stepMs) {
+    const point = samplePassPoint(satrec, new Date(t), gd);
+    if (!point) continue;
+    const above = point.altitudeDeg >= minAltDeg;
+    if (!inRun && above && !prevAbove) {
+      inRun = true;
+      runPoints = [point];
+    } else if (inRun && above) {
+      runPoints.push(point);
+    } else if (inRun && !above) {
+      const pass = buildPass(satrec, gd, runPoints, t, minAltDeg, stepMs);
+      if (pass) passes.push(pass);
+      inRun = false;
+      runPoints = [];
+      if (maxPasses > 0 && passes.length >= maxPasses) break;
+    }
+    prevAbove = above;
+  }
+  return passes;
 }
 
 const HEADING_OCTANTS = [
@@ -582,6 +934,7 @@ export function createIssTracker(doc, options = {}) {
     whenReady,
     tick,
     refresh: () => tick(),
+    getSatrec: () => state.satrec,
     getState: () => ({ mode: state.mode, position: state.position, trackLength: state.track.length }),
     destroy() {
       if (state.destroyed) return;
@@ -589,6 +942,340 @@ export function createIssTracker(doc, options = {}) {
       stopTicker();
       if (typeof doc.removeEventListener === "function") {
         doc.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    }
+  };
+}
+
+const COMPASS_SHORT_OCTANTS = [
+  { max: 22.5, label: "N" },
+  { max: 67.5, label: "NE" },
+  { max: 112.5, label: "E" },
+  { max: 157.5, label: "SE" },
+  { max: 202.5, label: "S" },
+  { max: 247.5, label: "SW" },
+  { max: 292.5, label: "W" },
+  { max: 337.5, label: "NW" },
+  { max: 360.01, label: "N" }
+];
+
+export function describeCompassShort(azimuthDeg) {
+  if (!Number.isFinite(azimuthDeg)) return null;
+  const bearing = ((azimuthDeg % 360) + 360) % 360;
+  return COMPASS_SHORT_OCTANTS.find((octant) => bearing < octant.max).label;
+}
+
+export function formatPassCountdown(deltaMs) {
+  if (!Number.isFinite(deltaMs)) return "\u2014";
+  const totalSeconds = Math.max(0, Math.floor(deltaMs / 1000));
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  if (totalSeconds < 3600) {
+    return `${Math.floor(totalSeconds / 60)}m ${String(totalSeconds % 60).padStart(2, "0")}s`;
+  }
+  if (totalSeconds < 86400) {
+    return `${Math.floor(totalSeconds / 3600)}h ${String(Math.floor(totalSeconds / 60) % 60).padStart(2, "0")}m`;
+  }
+  return `${Math.floor(totalSeconds / 86400)}d ${String(Math.floor(totalSeconds / 3600) % 24).padStart(2, "0")}h`;
+}
+
+export function composePassPlain(pass) {
+  if (!pass ||
+      !Number.isFinite(pass.startAzimuthDeg) ||
+      !Number.isFinite(pass.endAzimuthDeg) ||
+      !Number.isFinite(pass.peakAzimuthDeg) ||
+      !Number.isFinite(pass.peakAltitudeDeg)) {
+    return "Flyover details appear once a pass is predicted.";
+  }
+  const rise = describeHeadingOctant(pass.startAzimuthDeg);
+  const peakDir = describeHeadingOctant(pass.peakAzimuthDeg);
+  const set = describeHeadingOctant(pass.endAzimuthDeg);
+  if (!rise || !peakDir || !set) return "Flyover details appear once a pass is predicted.";
+  return `Rises ${rise}, peaks ${Math.round(pass.peakAltitudeDeg)}\u00B0 high toward the ${peakDir}, sets ${set}.`;
+}
+
+export function defaultPassClock(date) {
+  if (!isValidDate(date)) return "\u2014";
+  try {
+    return new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false }).format(date);
+  } catch {
+    return "\u2014";
+  }
+}
+
+function signedNumber(value, decimals = 1) {
+  if (!Number.isFinite(value)) return "\u2014";
+  const sign = value < 0 ? "\u2212" : "+";
+  return `${sign}${Math.abs(value).toFixed(decimals)}`;
+}
+
+export function composePassStrip(pass, formatClock = defaultPassClock) {
+  if (!pass || !Number.isFinite(pass.startMs)) {
+    return "RISE \u2014 \u00B7 PEAK \u2014 \u00B7 SET \u2014 \u00B7 MAG \u2014";
+  }
+  const clock = (ms) => {
+    const formatted = formatClock(new Date(ms));
+    return typeof formatted === "string" && formatted ? formatted : "\u2014";
+  };
+  return [
+    `RISE ${clock(pass.startMs)} AZ ${Math.round(pass.startAzimuthDeg)}\u00B0`,
+    `PEAK ${clock(pass.peakMs)} ${signedNumber(pass.peakAltitudeDeg, 0)}\u00B0`,
+    `SET ${clock(pass.endMs)} AZ ${Math.round(pass.endAzimuthDeg)}\u00B0`,
+    `MAG ${signedNumber(pass.peakMagnitude, 1)}`
+  ].join(" \u00B7 ");
+}
+
+const PASS_BADGE_TEXT = {
+  visible: "[ VISIBLE TO NAKED EYE ]",
+  daylight: "[ DAYLIGHT PASS ]",
+  eclipsed: "[ IN EARTH SHADOW ]"
+};
+
+export function passBadgeText(visibility) {
+  return Object.prototype.hasOwnProperty.call(PASS_BADGE_TEXT, visibility)
+    ? PASS_BADGE_TEXT[visibility]
+    : null;
+}
+
+export function selectDisplayPass(passes, nowMs) {
+  if (!Array.isArray(passes) || !Number.isFinite(nowMs)) return null;
+  let fallback = null;
+  for (const pass of passes) {
+    if (!pass || !Number.isFinite(pass.endMs) || pass.endMs <= nowMs) continue;
+    if (!fallback) fallback = pass;
+    if (pass.visibility === "visible") return pass;
+  }
+  return fallback;
+}
+
+export function createIssPassPlanner(doc, options = {}) {
+  const win = doc?.defaultView;
+  const els = {
+    nextPass: doc?.getElementById("iss-next-pass"),
+    maxAlt: doc?.getElementById("iss-max-alt"),
+    duration: doc?.getElementById("iss-duration"),
+    plain: doc?.getElementById("iss-pass-plain"),
+    badge: doc?.getElementById("iss-pass-badge"),
+    strip: doc?.getElementById("iss-pass-strip"),
+    button: doc?.getElementById("iss-show-pass")
+  };
+  if (!win || Object.values(els).some((el) => !el)) return null;
+  const getSatrec =
+    typeof options.getSatrec === "function" ? options.getSatrec : () => Promise.resolve(null);
+  const now = typeof options.now === "function" ? options.now : () => new Date();
+  const getTime = typeof options.getTime === "function" ? options.getTime : now;
+  const formatClock =
+    typeof options.formatClock === "function" ? options.formatClock : defaultPassClock;
+  const onTrajectoryToggle =
+    typeof options.onTrajectoryToggle === "function" ? options.onTrajectoryToggle : null;
+  const rescanIntervalMs = Number.isFinite(options.rescanIntervalMs)
+    ? options.rescanIntervalMs
+    : PASS_RESCAN_INTERVAL_MS;
+
+  const STANDBY_PLAIN = "Flyover predictions appear once your location is set.";
+  const STANDBY_STRIP = "RISE \u2014 \u00B7 PEAK \u2014 \u00B7 SET \u2014 \u00B7 MAG \u2014";
+
+  const state = {
+    destroyed: false,
+    lastScanAttemptMs: 0,
+    scanKey: "",
+    observer: null,
+    passes: [],
+    selected: null,
+    showOnChart: false
+  };
+  let scanPromise = null;
+
+  function hideBadge() {
+    els.badge.hidden = true;
+    els.badge.textContent = "";
+    els.badge.className = "hud-tag pass-badge";
+  }
+
+  function resetRows() {
+    els.nextPass.textContent = "\u2014";
+    els.nextPass.title = "";
+    els.maxAlt.textContent = "\u2014";
+    els.duration.textContent = "\u2014";
+    els.strip.textContent = STANDBY_STRIP;
+    hideBadge();
+    els.button.disabled = true;
+    els.button.setAttribute("aria-pressed", String(state.showOnChart));
+  }
+
+  function applySelection(selected, momentMs) {
+    if (!selected) {
+      resetRows();
+      els.plain.textContent = "No ISS flyover above 10\u00B0 is predicted here within the next 48 hours.";
+      return;
+    }
+    let lead = "\u2014";
+    let clockText = "\u2014";
+    if (momentMs < selected.startMs) {
+      lead = `In ${formatPassCountdown(selected.startMs - momentMs)}`;
+      clockText = formatClock(new Date(selected.startMs)) ?? "\u2014";
+    } else if (momentMs < selected.endMs) {
+      lead = "Underway now";
+    }
+    els.nextPass.textContent = lead === "\u2014" ? "\u2014" : clockText === "\u2014" ? lead : `${lead} \u00B7 ${clockText}`;
+    els.nextPass.title = new Date(selected.startMs).toISOString();
+    els.maxAlt.textContent = `${Math.round(selected.peakAltitudeDeg)}\u00B0`;
+    els.duration.textContent = formatPassCountdown(selected.durationSec * 1000);
+    els.plain.textContent = composePassPlain(selected);
+    els.strip.textContent = composePassStrip(selected, formatClock);
+    const badgeText = passBadgeText(selected.visibility);
+    els.badge.textContent = badgeText ?? "";
+    els.badge.className = `hud-tag pass-badge is-${selected.visibility}`;
+    els.badge.hidden = !badgeText;
+    els.button.disabled = false;
+    els.button.setAttribute("aria-pressed", String(state.showOnChart));
+  }
+
+  function syncTrajectory() {
+    if (!onTrajectoryToggle) return;
+    const payload =
+      state.showOnChart && state.selected
+        ? { name: "ISS", satId: ISS_SATID, track: state.selected.samples }
+        : null;
+    try {
+      onTrajectoryToggle(payload);
+    } catch {
+    }
+  }
+
+  function performScan(force = false) {
+    if (state.destroyed || !state.observer) return Promise.resolve();
+    if (scanPromise) return scanPromise;
+    const momentMs = getTime().getTime();
+    if (!force && momentMs - state.lastScanAttemptMs < PASS_RESCAN_MIN_GAP_MS) {
+      return Promise.resolve();
+    }
+    state.lastScanAttemptMs = momentMs;
+    const keyAtStart = state.scanKey;
+    scanPromise = (async () => {
+      try {
+        const satrec = await Promise.resolve(getSatrec());
+        if (state.destroyed) return;
+        if (!satrec) {
+          state.passes = [];
+          state.selected = null;
+          resetRows();
+          els.plain.textContent = "Orbital elements are unavailable \u2014 flyover predictions paused.";
+          syncTrajectory();
+          return;
+        }
+        const passes = findSatellitePasses(
+          satrec,
+          {
+            latDeg: state.observer.latDeg,
+            lonDeg: state.observer.lonDeg,
+            elevationKm: state.observer.elevationKm
+          },
+          { startDate: new Date(momentMs) }
+        );
+        if (state.destroyed || keyAtStart !== state.scanKey) return;
+        state.passes = passes;
+        state.selected = selectDisplayPass(passes, momentMs);
+        applySelection(state.selected, momentMs);
+        syncTrajectory();
+      } catch {
+        if (!state.destroyed) {
+          resetRows();
+          els.plain.textContent = "Flyover prediction failed \u2014 retrying shortly.";
+        }
+      } finally {
+        scanPromise = null;
+      }
+    })();
+    return scanPromise;
+  }
+
+  function needsScan(momentMs) {
+    if (!state.observer) return false;
+    if (!state.passes.length) return true;
+    const last = state.passes[state.passes.length - 1];
+    if (last && last.endMs <= momentMs) return true;
+    if (state.selected && state.selected.endMs <= momentMs) return true;
+    return momentMs - state.lastScanAttemptMs >= rescanIntervalMs;
+  }
+
+  function tick() {
+    if (state.destroyed) return;
+    if (doc.hidden === true) return;
+    const momentMs = getTime().getTime();
+    if (!state.observer) return;
+    if (needsScan(momentMs)) performScan(false);
+    if (state.selected) applySelection(state.selected, momentMs);
+  }
+
+  function applyLocation(record) {
+    const lat = Number(record?.lat);
+    const lon = Number(record?.lon);
+    const valid = Number.isFinite(lat) && Number.isFinite(lon);
+    const elevation = Number.isFinite(Number(record?.elevation)) ? Number(record.elevation) : 0;
+    const key = valid ? `${lat},${lon},${elevation}` : "";
+    if (key === state.scanKey) return;
+    state.scanKey = key;
+    state.passes = [];
+    state.selected = null;
+    state.showOnChart = false;
+    if (!valid) {
+      state.observer = null;
+      renderStandbyCard();
+      syncTrajectory();
+      return;
+    }
+    state.observer = { latDeg: lat, lonDeg: lon, elevationKm: elevation / 1000 };
+    resetRows();
+    els.plain.textContent = "Scanning the next 48 hours for flyovers\u2026";
+    performScan(true);
+  }
+
+  function renderStandbyCard() {
+    resetRows();
+    els.plain.textContent = STANDBY_PLAIN;
+  }
+
+  function onButtonClick() {
+    if (els.button.disabled) return;
+    state.showOnChart = !state.showOnChart;
+    els.button.setAttribute("aria-pressed", String(state.showOnChart));
+    syncTrajectory();
+  }
+
+  function onLocationChange(event) {
+    applyLocation(event?.detail);
+  }
+
+  els.button.addEventListener("click", onButtonClick);
+  if (typeof doc.addEventListener === "function") {
+    doc.addEventListener("locationchange", onLocationChange);
+  }
+
+  const timerId = typeof win.setInterval === "function" ? win.setInterval(tick, PASS_TICK_MS) : null;
+
+  renderStandbyCard();
+  applyLocation(loadStoredLocation());
+
+  return {
+    tick,
+    applyLocation,
+    refresh: () => performScan(true),
+    getState: () => ({
+      observerPresent: Boolean(state.observer),
+      passCount: state.passes.length,
+      selectedVisibility: state.selected ? state.selected.visibility : null,
+      showOnChart: state.showOnChart,
+      scanning: Boolean(scanPromise)
+    }),
+    destroy() {
+      if (state.destroyed) return;
+      state.destroyed = true;
+      if (timerId !== null && typeof win.clearInterval === "function") win.clearInterval(timerId);
+      if (typeof doc.removeEventListener === "function") {
+        doc.removeEventListener("locationchange", onLocationChange);
+      }
+      if (typeof els.button.removeEventListener === "function") {
+        els.button.removeEventListener("click", onButtonClick);
       }
     }
   };

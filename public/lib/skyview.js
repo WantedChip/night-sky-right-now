@@ -66,6 +66,15 @@ const RADIANT_BURST_SHORT_ARM_PX = 8.5;
 const RADIANT_CORE_RADIUS_PX = 2;
 const RADIANT_LABEL_GAP_PX = 9;
 const RADIANT_LABEL_ALPHA = 0.95;
+const PASS_ARC_CORE_WIDTH_PX = 1.6;
+const PASS_ARC_GLOW_WIDTH_PX = 5;
+const PASS_ARC_GLOW_ALPHA = 0.3;
+const PASS_ARC_ALPHA = 0.95;
+const PASS_DOT_RADIUS_PX = 1.9;
+const PASS_ENDPOINT_RADIUS_PX = 3.2;
+const PASS_PEAK_RING_RADIUS_PX = 4.4;
+const PASS_PEAK_RING_WIDTH_PX = 1.4;
+const PASS_CHECKPOINT_STEP_MS = 60000;
 const SPRING_CONTROL_X1 = 0.34;
 const SPRING_CONTROL_Y1 = 1.56;
 const SPRING_CONTROL_X2 = 0.64;
@@ -288,11 +297,13 @@ function readPalette(doc, win) {
     textFaint: token("--color-text-faint", "#64748b"),
     gold: token("--color-celestial-gold", "#f3c969"),
     amber: token("--color-celestial-amber", "#e5b842"),
-    orange: token("--color-radiant-orange", "#fb923c")
+    orange: token("--color-radiant-orange", "#fb923c"),
+    orbitCyan: token("--color-orbit-cyan", "#38bdf8")
   };
   palette.goldRgb = parseHexColor(palette.gold, [243, 201, 105]);
   palette.amberRgb = parseHexColor(palette.amber, [229, 184, 66]);
   palette.orangeRgb = parseHexColor(palette.orange, [251, 146, 60]);
+  palette.orbitCyanRgb = parseHexColor(palette.orbitCyan, [56, 189, 248]);
   palette.primaryRgb = parseHexColor(palette.textPrimary, [241, 245, 249]);
   palette.faintRgb = parseHexColor(palette.textFaint, [100, 116, 139]);
   return palette;
@@ -352,6 +363,34 @@ export function validateRadiantMarker(marker) {
   return { name, raDeg: marker.raDeg, decDeg: marker.decDeg };
 }
 
+export function validatePassTrack(track) {
+  if (track === null || track === undefined) return null;
+  if (!Array.isArray(track)) throw new TypeError("Pass track must be an array of points or null.");
+  if (track.length < 2) throw new TypeError("Pass track requires at least two points.");
+  const clean = [];
+  let previousMs = -Infinity;
+  for (const point of track) {
+    if (!point || typeof point !== "object" || Array.isArray(point)) {
+      throw new TypeError("Each pass-track point must be an object with timeMs, azimuth and altitude.");
+    }
+    const timeMs = Number(point.timeMs);
+    if (!Number.isFinite(timeMs) || timeMs < 0) {
+      throw new TypeError("Pass-track timeMs must be a non-negative finite number.");
+    }
+    if (timeMs <= previousMs) throw new TypeError("Pass-track times must be strictly increasing.");
+    previousMs = timeMs;
+    const azimuthRaw = Number(point.azimuth);
+    if (!Number.isFinite(azimuthRaw)) throw new TypeError("Pass-track azimuth must be a finite number.");
+    const azimuth = normalizeBearing(azimuthRaw);
+    const altitude = Number(point.altitude);
+    if (!Number.isFinite(altitude) || altitude < -QUARTER_TURN_DEG || altitude > QUARTER_TURN_DEG) {
+      throw new TypeError("Pass-track altitude must be a finite number in [-90, 90].");
+    }
+    clean.push({ timeMs, azimuth, altitude });
+  }
+  return clean;
+}
+
 export function createSkyView(canvas, hooks = {}) {
   if (!canvas || typeof canvas.getContext !== "function") {
     throw new TypeError("createSkyView requires an HTMLCanvasElement.");
@@ -382,7 +421,8 @@ export function createSkyView(canvas, hooks = {}) {
     reticle: { active: false, startMs: 0, fromX: 0, fromY: 0 },
     reducedMotion: false,
     radiant: null,
-    radiantHorizontal: null
+    radiantHorizontal: null,
+    passTrack: null
   };
 
   const layout = {
@@ -899,6 +939,63 @@ export function createSkyView(canvas, hooks = {}) {
     );
   }
 
+  function drawPassTrack(view) {
+    const track = state.passTrack;
+    if (!track || !layout.laidOut) return;
+    const { cx, cy, radius } = view;
+    const projected = [];
+    let peakIndex = -1;
+    let peakAltitude = -Infinity;
+    for (const point of track) {
+      if (point.altitude <= STAR_FADE_END_ALT_DEG) continue;
+      const p = projectHorizontal(point.azimuth, point.altitude, cx, cy, radius, state.headingDeg);
+      projected.push({ x: p.x, y: p.y, timeMs: point.timeMs });
+      if (point.altitude > peakAltitude) {
+        peakAltitude = point.altitude;
+        peakIndex = projected.length - 1;
+      }
+    }
+    if (projected.length < 2) return;
+    const cyan = view.palette.orbitCyanRgb;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(projected[0].x, projected[0].y);
+    for (let i = 1; i < projected.length; i++) {
+      ctx.lineTo(projected[i].x, projected[i].y);
+    }
+    ctx.strokeStyle = rgba(cyan, PASS_ARC_GLOW_ALPHA);
+    ctx.lineWidth = PASS_ARC_GLOW_WIDTH_PX;
+    ctx.stroke();
+    ctx.strokeStyle = rgba(cyan, PASS_ARC_ALPHA);
+    ctx.lineWidth = PASS_ARC_CORE_WIDTH_PX;
+    ctx.stroke();
+    ctx.fillStyle = rgba(cyan, PASS_ARC_ALPHA);
+    fillCircle(ctx, projected[0].x, projected[0].y, PASS_ENDPOINT_RADIUS_PX);
+    const lastIndex = projected.length - 1;
+    fillCircle(ctx, projected[lastIndex].x, projected[lastIndex].y, PASS_ENDPOINT_RADIUS_PX);
+    let checkpointMs = projected[0].timeMs + PASS_CHECKPOINT_STEP_MS;
+    for (let i = 1; i < lastIndex; i++) {
+      if (projected[i].timeMs >= checkpointMs) {
+        fillCircle(ctx, projected[i].x, projected[i].y, PASS_DOT_RADIUS_PX);
+        while (checkpointMs <= projected[i].timeMs) checkpointMs += PASS_CHECKPOINT_STEP_MS;
+      }
+    }
+    if (peakIndex > 0 && peakIndex < lastIndex) {
+      ctx.strokeStyle = rgba(cyan, PASS_ARC_ALPHA);
+      ctx.lineWidth = PASS_PEAK_RING_WIDTH_PX;
+      ctx.beginPath();
+      ctx.arc(
+        projected[peakIndex].x,
+        projected[peakIndex].y,
+        PASS_PEAK_RING_RADIUS_PX,
+        0,
+        Math.PI * 2
+      );
+      ctx.stroke();
+    }
+  }
+
   function drawBodyLabels(view) {
     if (!state.observer || !state.bodies.length) return;
     const { cx, cy, radius, palette } = view;
@@ -1240,6 +1337,7 @@ export function createSkyView(canvas, hooks = {}) {
       drawStars(view);
       drawBodies(view);
       drawRadiant(view);
+      drawPassTrack(view);
       if (state.showOverlays) drawBodyLabels(view);
       drawAzimuthTicks(view);
     });
@@ -1423,6 +1521,17 @@ export function createSkyView(canvas, hooks = {}) {
     };
   }
 
+  function setPassTrack(track) {
+    const validated = validatePassTrack(track);
+    if (validated === null && state.passTrack === null) return;
+    state.passTrack = validated;
+    markDirty();
+  }
+
+  function getPassTrack() {
+    return state.passTrack ? state.passTrack.map((point) => ({ ...point })) : null;
+  }
+
   function setOverlaysEnabled(enabled) {
     const value = Boolean(enabled);
     if (value === state.showOverlays) return;
@@ -1517,6 +1626,8 @@ export function createSkyView(canvas, hooks = {}) {
     getOverlaysEnabled,
     setRadiant,
     getRadiant,
+    setPassTrack,
+    getPassTrack,
     selectBody,
     clearSelection,
     getSelection,

@@ -1363,3 +1363,64 @@ main > .empty-note {
   }
 }
 
+.pass-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.pass-badge.is-visible {
+  color: var(--color-aurora-green);
+  border-color: color-mix(in srgb, var(--color-aurora-green) 45%, var(--color-border-subtle));
+  background-color: color-mix(in srgb, var(--color-aurora-green) 12%, var(--color-surface-active));
+}
+
+.pass-badge.is-daylight {
+  color: var(--color-celestial-amber);
+  border-color: color-mix(in srgb, var(--color-celestial-amber) 45%, var(--color-border-subtle));
+  background-color: color-mix(in srgb, var(--color-celestial-amber) 12%, var(--color-surface-active));
+}
+
+.pass-badge.is-eclipsed {
+  color: var(--color-alert-red);
+  border-color: color-mix(in srgb, var(--color-alert-red) 45%, var(--color-border-subtle));
+  background-color: color-mix(in srgb, var(--color-alert-red) 12%, var(--color-surface-active));
+}
+
+.pass-toggle {
+  margin-left: auto;
+  min-height: 48px;
+  padding: var(--space-2) var(--space-3);
+  font-family: var(--font-telemetry);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-orbit-cyan);
+  background-color: var(--color-surface-card);
+  border: var(--hairline) solid var(--color-border-default);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--motion-ease-out),
+    border-color var(--motion-fast) var(--motion-ease-out),
+    color var(--motion-fast) var(--motion-ease-out);
+}
+
+.pass-toggle[aria-pressed="true"] {
+  background-color: color-mix(in srgb, var(--color-orbit-cyan) 16%, var(--color-surface-card));
+  border-color: color-mix(in srgb, var(--color-orbit-cyan) 55%, var(--color-border-default));
+}
+
+.pass-toggle:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.pass-toggle:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+

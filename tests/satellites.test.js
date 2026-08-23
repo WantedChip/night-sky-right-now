@@ -8,6 +8,11 @@ import {
   TRACK_MINUTES_BACK,
   TRACK_MINUTES_AHEAD,
   TRACK_STEP_SEC,
+  PASS_HORIZON_HOURS,
+  PASS_STEP_SEC,
+  PASS_MIN_ALT_DEG,
+  PASS_TWILIGHT_SUN_ALT_DEG,
+  EARTH_MEAN_RADIUS_KM,
   WORLD_COASTLINES,
   normalizeLongitudeDeg,
   footprintRadiusKm,
@@ -27,9 +32,34 @@ import {
   fetchIssLivePosition,
   resolveMapPalette,
   paintWorldMap,
-  createIssTracker
+  createIssTracker,
+  observerGd,
+  sunStateKm,
+  satelliteSunlit,
+  sunAltitudeDeg,
+  estimateVisualMagnitude,
+  classifyPassSamples,
+  findSatellitePasses,
+  describeCompassShort,
+  formatPassCountdown,
+  composePassPlain,
+  composePassStrip,
+  passBadgeText,
+  selectDisplayPass,
+  createIssPassPlanner
 } from '../public/lib/satellites.js';
-import { gstime, propagate } from '../public/lib/vendor/satellite.js';
+import { gstime, propagate, eciToEcf, ecfToLookAngles } from '../public/lib/vendor/satellite.js';
+import { getBodyPosition, getObserver } from '../public/lib/astro.js';
+
+const PASS_MUNICH = { latDeg: 48.137, lonDeg: 11.575, elevationKm: 0.52 };
+const MUNICH_GD = observerGd(48.137, 11.575, 0.52);
+
+function altitudeAtMs(satrec, ms, gd) {
+  const date = new Date(ms);
+  const result = propagate(satrec, date);
+  if (!result || !result.position) return null;
+  return ecfToLookAngles(gd, eciToEcf(result.position, gstime(date))).elevation * DEG_PER_RAD;
+}
 
 const ISS_LINE1 = '1 25544U 98067A   26234.50053383  .00009133  00000+0  17025-3 0  9997';
 const ISS_LINE2 = '2 25544  51.6331 331.8814 0007668  72.6488 287.5339 15.49570248582031';
@@ -517,4 +547,416 @@ test('destroy tears down timers and listeners; incomplete DOM returns null', asy
   partial.doc.getElementById = (id) => (id === 'iss-world-map' ? createCanvasStub() : null);
   assert.equal(createIssTracker(partial.doc, { getTle: async () => null }), null);
   assert.equal(createIssTracker({ defaultView: null, getElementById: () => null }), null);
+});
+
+test('pass prediction constants pin the documented scan contract', () => {
+  assert.equal(PASS_HORIZON_HOURS, 48);
+  assert.equal(PASS_STEP_SEC, 10);
+  assert.equal(PASS_MIN_ALT_DEG, 10);
+  assert.equal(PASS_TWILIGHT_SUN_ALT_DEG, -6);
+});
+
+test('observerGd converts degrees to radians and rejects invalid coordinates', () => {
+  const gd = observerGd(48.137, 11.575, 0.52);
+  assert.ok(Math.abs(gd.latitude - 48.137 / DEG_PER_RAD) < 1e-12);
+  assert.ok(Math.abs(gd.longitude - 11.575 / DEG_PER_RAD) < 1e-12);
+  assert.equal(gd.height, 0.52);
+  assert.equal(observerGd(10, 190).longitude, (-170) / DEG_PER_RAD, 'longitude wraps into [-180, 180]');
+  assert.equal(observerGd(95, 0), null);
+  assert.equal(observerGd(Number.NaN, 0), null);
+  assert.equal(observerGd(48.137, 'west'), null);
+});
+
+test('low-precision solar state stays on physical bands and anchors the equinoxes', () => {
+  const march = sunStateKm(new Date('2026-03-20T12:00:00Z'));
+  assert.ok(march);
+  const marchRaHours = ((march.rightAscensionDeg / 15) % 24 + 24) % 24;
+  assert.ok(Math.min(marchRaHours, 24 - marchRaHours) < 0.25, `March RA ${marchRaHours}h near zero`);
+  assert.ok(Math.abs(march.declinationDeg) < 0.5, `March declination ${march.declinationDeg}`);
+  const distanceAu =
+    Math.hypot(march.x, march.y, march.z) / 149597870.7;
+  assert.ok(distanceAu > 0.98 && distanceAu < 1.02, `sun distance ${distanceAu} AU`);
+  const september = sunStateKm(new Date('2026-09-23T00:03:00Z'));
+  const septemberRaHours = september.rightAscensionDeg / 15;
+  assert.ok(Math.abs(septemberRaHours - 12) < 0.25, `September RA ${septemberRaHours}h near 12h`);
+  assert.ok(Math.abs(september.declinationDeg) < 0.5);
+  assert.equal(sunStateKm(new Date('nope')), null);
+});
+
+test('geometric sun altitude agrees with the astronomy-engine wrapper', () => {
+  const berlinObserver = getObserver(52.52, 13.405, 40);
+  const cases = [
+    new Date('2026-06-21T10:00:00Z'),
+    new Date('2026-08-23T12:00:00Z'),
+    new Date('2026-01-15T22:30:00Z')
+  ];
+  for (const when of cases) {
+    const mine = sunAltitudeDeg(when, observerGd(52.52, 13.405, 40));
+    const reference = getBodyPosition('Sun', when, berlinObserver);
+    assert.ok(
+      Math.abs(mine - reference.altitude) < 0.35,
+      `sun altitude ${mine} diverges from wrapper ${reference.altitude}`
+    );
+  }
+  assert.equal(sunAltitudeDeg(new Date('nope'), MUNICH_GD), null);
+  assert.equal(sunAltitudeDeg(new Date(), null), null);
+});
+
+test('cylindrical shadow geometry classifies sunlit versus eclipsed positions', () => {
+  const sun = { x: 1.4e8, y: 2e7, z: 0 };
+  assert.equal(satelliteSunlit({ x: 7000, y: 0, z: 0 }, sun), true, 'sunward hemisphere is lit');
+  assert.equal(satelliteSunlit({ x: -7000, y: 0, z: 0 }, sun), false, 'anti-sunar low orbit eclipsed');
+  assert.equal(
+    satelliteSunlit({ x: -60000, y: EARTH_MEAN_RADIUS_KM + 25, z: 0 }, { x: 1e8, y: 0, z: 0 }),
+    true,
+    'just outside the shadow cylinder is lit'
+  );
+  assert.equal(
+    satelliteSunlit({ x: -60000, y: -(EARTH_MEAN_RADIUS_KM - 25), z: 0 }, { x: 1e8, y: 0, z: 0 }),
+    false,
+    'just inside the shadow cylinder is eclipsed'
+  );
+  assert.equal(satelliteSunlit(null, sun), null);
+  assert.equal(satelliteSunlit({ x: Number.NaN, y: 0, z: 0 }, sun), null);
+});
+
+test('visual magnitude model calibrates to the documented ISS brightness band', () => {
+  const halfPhase = estimateVisualMagnitude(1000, Math.PI / 2);
+  assert.ok(Math.abs(halfPhase - (-1.0)) < 0.05, `1000 km half-phase magnitude ${halfPhase}`);
+  const zenith = estimateVisualMagnitude(420, 65 / DEG_PER_RAD);
+  assert.ok(zenith >= -3.8 && zenith <= -2.9, `zenith pass magnitude ${zenith} inside ISS band`);
+  assert.ok(
+    estimateVisualMagnitude(2000, Math.PI / 2) > estimateVisualMagnitude(1000, Math.PI / 2),
+    'dimmer with range'
+  );
+  assert.ok(
+    estimateVisualMagnitude(1000, 170 / DEG_PER_RAD) > estimateVisualMagnitude(1000, Math.PI / 2),
+    'dimmer near new-moon geometry phase angle'
+  );
+  assert.equal(estimateVisualMagnitude(500, Number.NaN), null);
+  assert.equal(estimateVisualMagnitude(-5, Math.PI / 2), null);
+});
+
+test('findSatellitePasses yields refined physically plausible flyovers over Munich', () => {
+  const satrec = createSatrec(ISS_LINE1, ISS_LINE2);
+  const start = new Date(epochDate(satrec).getTime() + 3600000);
+  const passes = findSatellitePasses(satrec, PASS_MUNICH, { startDate: start });
+  assert.ok(passes.length >= 4 && passes.length <= 20, `pass count ${passes.length} plausible for 48h`);
+  const seenStarts = new Set();
+  for (const pass of passes) {
+    assert.ok(pass.startMs < pass.peakMs && pass.peakMs < pass.endMs, 'rise/culmination/set ordered');
+    assert.ok(pass.durationSec >= 120 && pass.durationSec <= 720, `duration ${pass.durationSec}`);
+    assert.ok(Math.abs((pass.endMs - pass.startMs) / 1000 - pass.durationSec) < 1e-6);
+    assert.ok(pass.peakAltitudeDeg > PASS_MIN_ALT_DEG && pass.peakAltitudeDeg <= 90);
+    for (const azimuth of [pass.startAzimuthDeg, pass.endAzimuthDeg, pass.peakAzimuthDeg]) {
+      assert.ok(azimuth >= 0 && azimuth < 360, `azimuth ${azimuth} in range`);
+    }
+    assert.ok(['visible', 'daylight', 'eclipsed'].includes(pass.visibility), 'visibility enum');
+    assert.ok(pass.visibleFraction >= 0 && pass.visibleFraction <= 1);
+    assert.ok(pass.sunlitFraction >= 0 && pass.sunlitFraction <= 1);
+    assert.ok(Number.isFinite(pass.peakMagnitude) && pass.peakMagnitude > -4 && pass.peakMagnitude < 6,
+      `peak magnitude ${pass.peakMagnitude} sane`);
+    assert.ok(pass.samples.length >= 10, 'trajectory sampled at the documented step');
+    for (let i = 1; i < pass.samples.length; i++) {
+      const gap = pass.samples[i].timeMs - pass.samples[i - 1].timeMs;
+      assert.ok(gap > 0 && gap <= PASS_STEP_SEC * 1000, `sample gap ${gap} within the 10 s step`);
+      assert.ok(pass.samples[i].altitudeDeg > -90 && pass.samples[i].altitudeDeg < 90);
+    }
+    assert.ok(!seenStarts.has(pass.startMs), 'passes unique');
+    seenStarts.add(pass.startMs);
+  }
+
+  const first = passes[0];
+  const riseAlt = altitudeAtMs(satrec, first.startMs, MUNICH_GD);
+  const setAlt = altitudeAtMs(satrec, first.endMs, MUNICH_GD);
+  assert.ok(Math.abs(riseAlt - PASS_MIN_ALT_DEG) < 0.05, `refined rise altitude ${riseAlt}`);
+  assert.ok(Math.abs(setAlt - PASS_MIN_ALT_DEG) < 0.05, `refined set altitude ${setAlt}`);
+
+  const probeMs = Math.min(45000, (first.endMs - first.startMs) / 4);
+  const beforePeak = altitudeAtMs(satrec, first.peakMs - probeMs, MUNICH_GD);
+  const afterPeak = altitudeAtMs(satrec, first.peakMs + probeMs, MUNICH_GD);
+  assert.ok(first.peakAltitudeDeg > beforePeak && first.peakAltitudeDeg > afterPeak,
+    'culmination strictly exceeds bracketing probes');
+
+  const classifications = new Set(passes.map((p) => p.visibility));
+  assert.ok(classifications.has('visible'), 'at least one naked-eye-visible pass exists in the window');
+  assert.ok(classifications.has('daylight'), 'daytime passes are labeled rather than hidden');
+  for (const pass of passes) {
+    if (pass.visibleFraction === 0) assert.notEqual(pass.visibility, 'visible');
+    if (pass.visibleFraction >= 0.5) assert.equal(pass.visibility, 'visible');
+  }
+
+  const again = findSatellitePasses(satrec, PASS_MUNICH, { startDate: start });
+  assert.deepEqual(again, passes, 'prediction is deterministic for identical inputs');
+
+  assert.deepEqual(findSatellitePasses(null, PASS_MUNICH, { startDate: start }), []);
+  assert.deepEqual(findSatellitePasses(satrec, { latDeg: 999 }, { startDate: start }), []);
+  const fallback = findSatellitePasses(satrec, PASS_MUNICH);
+  assert.ok(fallback.length >= 1 && fallback.length <= 20,
+    'missing startDate defaults to scanning from the current moment');
+});
+
+test('classification rules label daylight and earth-shadow passes honestly', () => {
+  const dark = -12;
+  const lit = { sunlit: true, sunAltDeg: dark };
+  const unlit = { sunlit: false, sunAltDeg: dark };
+  const bright = { sunlit: true, sunAltDeg: 5 };
+
+  const visible = classifyPassSamples([lit, lit, lit, unlit]);
+  assert.equal(visible.visibility, 'visible');
+  assert.ok(Math.abs(visible.visibleFraction - 0.75) < 1e-12);
+  assert.ok(Math.abs(visible.sunlitFraction - 0.75) < 1e-12);
+
+  assert.equal(classifyPassSamples([bright, bright, bright]).visibility, 'daylight', 'broad daylight');
+  assert.equal(classifyPassSamples([unlit, unlit, unlit]).visibility, 'eclipsed', 'full eclipse');
+  assert.equal(classifyPassSamples([lit, bright, bright]).visibility, 'daylight', 'single glimpse, sky too bright dominates');
+  assert.equal(classifyPassSamples([lit, unlit, unlit]).visibility, 'eclipsed', 'single glimpse, shadow dominates');
+  assert.equal(
+    classifyPassSamples([bright, bright], -6).visibility,
+    'daylight',
+    'custom twilight threshold honored'
+  );
+  assert.equal(classifyPassSamples([]), null);
+  assert.throws(() => classifyPassSamples([{ sunAltDeg: 0 }]), TypeError);
+  assert.throws(() => classifyPassSamples('nonsense'), TypeError);
+});
+
+test('pass telemetry composers pin the dual-layer copy and countdown ladder', () => {
+  assert.equal(formatPassCountdown(42_000), '42s');
+  assert.equal(formatPassCountdown((18 * 60 + 42) * 1000), '18m 42s');
+  assert.equal(formatPassCountdown((3 * 3600 + 5 * 60) * 1000), '3h 05m');
+  assert.equal(formatPassCountdown((26 * 3600 + 4 * 60) * 1000), '1d 02h');
+  assert.equal(formatPassCountdown(0), '0s');
+  assert.equal(formatPassCountdown(-5), '0s');
+  assert.equal(formatPassCountdown(Number.NaN), '\u2014');
+
+  assert.equal(describeCompassShort(350), 'N');
+  assert.equal(describeCompassShort(45), 'NE');
+  assert.equal(describeCompassShort(100), 'E');
+  assert.equal(describeCompassShort(225), 'SW');
+  assert.equal(describeCompassShort(Number.NaN), null);
+
+  const pass = {
+    startMs: Date.UTC(2026, 7, 23, 20, 39, 30),
+    peakMs: Date.UTC(2026, 7, 23, 20, 43, 40),
+    endMs: Date.UTC(2026, 7, 23, 20, 48, 10),
+    startAzimuthDeg: 315,
+    peakAzimuthDeg: 180,
+    endAzimuthDeg: 135,
+    peakAltitudeDeg: 68.2,
+    durationSec: 520,
+    visibility: 'visible',
+    peakMagnitude: -3.46
+  };
+  assert.equal(
+    composePassPlain(pass),
+    'Rises north-west, peaks 68\u00B0 high toward the south, sets south-east.'
+  );
+  assert.equal(composePassPlain(null), 'Flyover details appear once a pass is predicted.');
+  assert.equal(
+    composePassStrip(pass, () => '20:42'),
+    'RISE 20:42 AZ 315\u00B0 \u00B7 PEAK 20:42 +68\u00B0 \u00B7 SET 20:42 AZ 135\u00B0 \u00B7 MAG \u22123.5'
+  );
+  assert.equal(composePassStrip(null), 'RISE \u2014 \u00B7 PEAK \u2014 \u00B7 SET \u2014 \u00B7 MAG \u2014');
+  assert.equal(passBadgeText('visible'), '[ VISIBLE TO NAKED EYE ]');
+  assert.equal(passBadgeText('daylight'), '[ DAYLIGHT PASS ]');
+  assert.equal(passBadgeText('eclipsed'), '[ IN EARTH SHADOW ]');
+  assert.equal(passBadgeText('other'), null);
+});
+
+test('selectDisplayPass prefers the next naked-eye-visible flyover over labeled ones', () => {
+  const now = 1_000_000;
+  const past = { endMs: now - 1, visibility: 'visible' };
+  const daylight = { endMs: now + 100, visibility: 'daylight' };
+  const laterVisible = { endMs: now + 500, visibility: 'visible' };
+  const eclipsedLater = { endMs: now + 900, visibility: 'eclipsed' };
+
+  assert.equal(selectDisplayPass([past, daylight, laterVisible], now), laterVisible,
+    'skips a labeled daylight pass when a visible one follows');
+  assert.equal(selectDisplayPass([past, eclipsedLater, daylight], now), eclipsedLater,
+    'falls back to the earliest future pass when nothing is visible');
+  assert.equal(selectDisplayPass([past], now), null, 'ignores fully elapsed passes');
+  assert.equal(selectDisplayPass([], now), null);
+  assert.equal(selectDisplayPass(null, now), null);
+});
+
+function createElementWithListeners() {
+  return {
+    textContent: '',
+    title: '',
+    className: '',
+    hidden: false,
+    disabled: false,
+    listeners: {},
+    attributes: {},
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const registered = this.listeners[type] || [];
+      const index = registered.indexOf(fn);
+      if (index >= 0) registered.splice(index, 1);
+    },
+    setAttribute(name, value) {
+      this.attributes[name] = String(value);
+    },
+    getAttribute(name) {
+      return name in this.attributes ? this.attributes[name] : null;
+    }
+  };
+}
+
+function createPlannerEnvironment({ omit } = {}) {
+  const intervals = [];
+  let nextId = 1;
+  const win = {
+    setInterval(fn, ms) {
+      const id = nextId++;
+      intervals.push({ id, fn, ms });
+      return id;
+    },
+    clearInterval(id) {
+      const index = intervals.findIndex((entry) => entry.id === id);
+      if (index >= 0) intervals.splice(index, 1);
+    }
+  };
+  const ids = [
+    'iss-next-pass',
+    'iss-max-alt',
+    'iss-duration',
+    'iss-pass-plain',
+    'iss-pass-badge',
+    'iss-pass-strip',
+    'iss-show-pass'
+  ].filter((id) => id !== omit);
+  const elements = new Map(ids.map((id) => [id, createElementWithListeners()]));
+  const docListeners = new Map();
+  const doc = {
+    defaultView: win,
+    hidden: false,
+    getElementById: (id) => (elements.has(id) ? elements.get(id) : null),
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const registered = docListeners.get(type) || [];
+      const index = registered.indexOf(fn);
+      if (index >= 0) registered.splice(index, 1);
+    }
+  };
+  const PLANNER_KEYS = {
+    'iss-next-pass': 'nextPass',
+    'iss-max-alt': 'maxAlt',
+    'iss-duration': 'duration',
+    'iss-pass-plain': 'passPlain',
+    'iss-pass-badge': 'passBadge',
+    'iss-pass-strip': 'passStrip',
+    'iss-show-pass': 'showPass'
+  };
+  const els = Object.fromEntries(
+    [...elements.entries()].map(([id, el]) => [PLANNER_KEYS[id], el])
+  );
+  return { win, doc, intervals, els, docListeners };
+}
+
+test('pass planner renders countdown, badge and toggles the sky-chart trajectory', async () => {
+  const env = createPlannerEnvironment();
+  const satrec = createSatrec(ISS_LINE1, ISS_LINE2);
+  const scanStart = new Date(epochDate(satrec).getTime() + 3600000);
+  let viewedMs = scanStart.getTime();
+  const toggles = [];
+  const planner = createIssPassPlanner(env.doc, {
+    getSatrec: async () => satrec,
+    now: () => new Date(scanStart.getTime()),
+    getTime: () => new Date(viewedMs),
+    formatClock: () => '20:42',
+    rescanIntervalMs: 6 * 3600 * 1000,
+    onTrajectoryToggle: (payload) => toggles.push(payload)
+  });
+  assert.ok(planner);
+  assert.match(env.els.passPlain.textContent, /Flyover predictions appear once your location is set\./);
+
+  const [locationListener] = env.docListeners.get('locationchange');
+  assert.ok(locationListener, 'planner subscribes to locationchange');
+  locationListener({ detail: { lat: 48.137, lon: 11.575, elevation: 520 } });
+  assert.match(env.els.passPlain.textContent, /Scanning the next 48 hours/);
+  await planner.refresh();
+
+  assert.match(env.els.nextPass.textContent, /^In \d/, `countdown rendered: ${env.els.nextPass.textContent}`);
+  assert.ok(env.els.nextPass.title.startsWith('2026-'), 'title carries the absolute ISO rise time');
+  assert.match(env.els.maxAlt.textContent, /^\d{1,2}\u00B0$/);
+  assert.match(env.els.duration.textContent, /^[a-z0-9]+[mhd]/i);
+  assert.equal(env.els.passBadge.hidden, false);
+  assert.equal(env.els.passBadge.textContent, '[ VISIBLE TO NAKED EYE ]');
+  assert.ok(env.els.passBadge.className.includes('is-visible'));
+  assert.equal(env.els.showPass.disabled, false);
+  assert.equal(env.els.showPass.getAttribute('aria-pressed'), 'false');
+
+  env.els.showPass.listeners.click[0]();
+  assert.equal(env.els.showPass.getAttribute('aria-pressed'), 'true');
+  assert.ok(toggles.length >= 1);
+  const shown = toggles[toggles.length - 1];
+  assert.equal(shown.name, 'ISS');
+  assert.equal(shown.satId, ISS_SATID);
+  assert.ok(Array.isArray(shown.track) && shown.track.length >= 10);
+  for (const point of shown.track) {
+    assert.ok(Number.isFinite(point.timeMs));
+    assert.ok(point.azimuthDeg >= 0 && point.azimuthDeg < 360);
+    assert.ok(point.altitudeDeg > -90 && point.altitudeDeg <= 90);
+  }
+
+  env.els.showPass.listeners.click[0]();
+  assert.equal(env.els.showPass.getAttribute('aria-pressed'), 'false');
+  assert.equal(toggles[toggles.length - 1], null, 'second click clears the trajectory');
+
+  const beforeTick = env.els.nextPass.textContent;
+  viewedMs += 60000;
+  planner.tick();
+  assert.notEqual(env.els.nextPass.textContent, beforeTick, 'per-second tick advances the countdown');
+  assert.match(env.els.nextPass.textContent, /^In \d/);
+
+  planner.destroy();
+});
+
+test('planner stands down honestly without a location or usable elements', async () => {
+  const env = createPlannerEnvironment();
+  const toggles = [];
+  const planner = createIssPassPlanner(env.doc, {
+    getSatrec: async () => null,
+    onTrajectoryToggle: (payload) => toggles.push(payload)
+  });
+  assert.ok(planner);
+  assert.equal(env.intervals.length, 1);
+  assert.match(env.els.passPlain.textContent, /Flyover predictions appear once your location is set\./);
+  assert.equal(env.els.showPass.disabled, true);
+
+  env.doc.hidden = true;
+  planner.tick();
+  env.doc.hidden = false;
+
+  planner.applyLocation({ lat: 48.137, lon: 11.575 });
+  await planner.refresh();
+  assert.match(
+    env.els.passPlain.textContent,
+    /Orbital elements are unavailable/,
+    'missing satrec renders the honest unavailable copy'
+  );
+  assert.equal(env.els.showPass.disabled, true);
+
+  planner.applyLocation({ lat: 48.137, lon: 11.575 });
+  planner.applyLocation(null);
+  assert.match(env.els.passPlain.textContent, /location is set/, 'clearing the location restores standby');
+  planner.destroy();
+
+  assert.equal(env.intervals.length, 0, 'ticker cleared on destroy');
+  assert.equal((env.docListeners.get('locationchange') || []).length, 0, 'locationchange listener removed');
+});
+
+test('planner requires its full element set', () => {
+  const partial = createPlannerEnvironment({ omit: 'iss-pass-strip' });
+  assert.equal(createIssPassPlanner(partial.doc, {}), null);
+  const noWin = createPlannerEnvironment();
+  noWin.doc.defaultView = null;
+  assert.equal(createIssPassPlanner(noWin.doc, {}), null);
 });
