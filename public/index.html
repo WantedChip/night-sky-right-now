@@ -68,7 +68,7 @@
         </div>
 
         <div class="skyview-frame">
-          <canvas id="sky-canvas" width="1280" height="960" role="img" aria-label="Interactive polar sky view chart. Celestial bodies above your horizon are plotted by azimuth and altitude; use the Visible Tonight list below for keyboard access.">
+          <canvas id="sky-canvas" width="1280" height="960" role="img" aria-label="Interactive polar sky view chart. Tap a celestial body or bright star to identify it; use the Visible Tonight list below for keyboard access.">
             <p>Your browser does not support the HTML5 canvas. Use the Visible Tonight list below to browse celestial bodies.</p>
           </canvas>
           <button type="button" id="sky-layers-toggle" class="btn frame-toggle" aria-pressed="true" title="Toggle constellation lines, asterism names and body labels">
@@ -259,15 +259,15 @@
         <p class="hud-tag" id="drawer-kind">[ Target ]</p>
         <h2 class="drawer-title" id="drawer-title">Target Details</h2>
       </div>
-      <button type="button" id="drawer-close" class="btn icon-btn" aria-label="Close target details" disabled>
+      <button type="button" id="drawer-close" class="btn icon-btn" aria-label="Close target details">
         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
           <path d="M6 6l12 12M18 6 6 18"></path>
         </svg>
       </button>
     </header>
     <div class="drawer-body">
-      <p class="plain-line" id="drawer-plain">Select a celestial body on the chart or in the Visible Tonight list to inspect it.</p>
-      <p class="telemetry-normal telemetry-strip" id="drawer-strip">AZ — · ALT — · RA — · DEC — · MAG —</p>
+      <p class="plain-line drawer-plain" id="drawer-plain">Select a celestial body on the chart or in the Visible Tonight list to inspect it.</p>
+      <p class="telemetry-normal telemetry-strip" id="drawer-strip">AZ — · ALT — · RA — · DEC — · MAG — · RISE — · SET —</p>
     </div>
   </aside>
 

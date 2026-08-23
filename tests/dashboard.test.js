@@ -8,6 +8,15 @@ import {
   formatDurationPlain,
   formatCountdownDH,
   formatDegrees,
+  formatRAHours,
+  formatDeclination,
+  formatMagnitudeSigned,
+  describeCompassDirection,
+  describeAltitudePhrase,
+  describeBrightness,
+  composeTargetPlain,
+  composeTargetStrip,
+  composeSelectionAnnouncement,
   moonLitPath,
   buildTwilightSegments,
   readOverlayPreference,
@@ -15,10 +24,16 @@ import {
 } from "../public/app.js";
 import {
   getObserver,
+  getBodyPosition,
   getMoonRiseSet,
   getMoonTransit,
   getNextMoonPhases,
-  getMoonData
+  getMoonData,
+  getBodyRiseSet,
+  getStarRiseSet,
+  getZodiacalConstellation,
+  eclipticLongitudeOfDate,
+  getTwilightWindows
 } from "../public/lib/astro.js";
 
 const MINUTE_MS = 60000;
@@ -165,4 +180,178 @@ test("overlay preference round-trips and preserves sibling settings", () => {
   assert.deepEqual(JSON.parse(storage.getItem("nightsky_settings")), { redVision: true, asterisms: false });
   writeOverlayPreference(storage, true);
   assert.equal(readOverlayPreference(storage), true);
+});
+
+const BERLIN = getObserver(48.1374, 11.5755, 0);
+const SUMMER_NIGHT = new Date("2026-08-23T21:00:00Z");
+
+test("compass and altitude phrases cover every band with wrapped azimuths", () => {
+  assert.equal(describeCompassDirection(180), "south");
+  assert.equal(describeCompassDirection(0), "north");
+  assert.equal(describeCompassDirection(360), "north");
+  assert.equal(describeCompassDirection(-90), "west");
+  assert.equal(describeCompassDirection(22.4), "north");
+  assert.equal(describeCompassDirection(22.6), "north-east");
+  assert.equal(describeCompassDirection(315), "north-west");
+  assert.equal(describeCompassDirection(Number.NaN), null);
+
+  assert.equal(describeAltitudePhrase(-3), "below the horizon");
+  assert.equal(describeAltitudePhrase(5), "just above the horizon");
+  assert.equal(describeAltitudePhrase(15), "low in the sky");
+  assert.equal(describeAltitudePhrase(42), "halfway up the sky");
+  assert.equal(describeAltitudePhrase(65), "high in the sky");
+  assert.equal(describeAltitudePhrase(88), "nearly overhead");
+  assert.equal(describeAltitudePhrase(Number.NaN), null);
+});
+
+test("brightness bands label naked-eye visibility honestly", () => {
+  assert.equal(describeBrightness(-26), "Very Bright");
+  assert.equal(describeBrightness(-4.1), "Very Bright");
+  assert.equal(describeBrightness(-1.46), "Bright");
+  assert.equal(describeBrightness(0.9), "Moderately Bright");
+  assert.equal(describeBrightness(4.2), "Faint");
+  assert.equal(describeBrightness(Number.NaN), null);
+  assert.equal(formatMagnitudeSigned(-2.44), "\u22122.4");
+  assert.equal(formatMagnitudeSigned(Number.NaN), "\u2014");
+});
+
+test("RA renders in sidereal hours/minutes and DEC in degrees/arcminutes", () => {
+  assert.equal(formatRAHours(13.4187), "13h 25m");
+  assert.equal(formatRAHours(23.999), "00h 00m");
+  assert.equal(formatRAHours(-0.2), "23h 48m");
+  assert.equal(formatRAHours(Number.NaN), "\u2014");
+  assert.equal(formatDeclination(-11.1614), "\u221211\u00B0 10\u2032");
+  assert.equal(formatDeclination(89.26), "+89\u00B0 16\u2032");
+  assert.equal(formatDeclination(0), "+00\u00B0 00\u2032");
+  assert.equal(formatDeclination(Number.NaN), "\u2014");
+});
+
+function drawerFixture() {
+  return {
+    kind: "body",
+    kindTag: "PLANET",
+    name: "Jupiter",
+    displayName: "Jupiter",
+    azimuth: 168,
+    altitude: 42,
+    magnitude: -2.44,
+    rightAscension: 13.4187,
+    declination: -11.1614,
+    constellation: "Virgo",
+    rise: new Date(Date.UTC(2026, 7, 23, 17, 42, 0)),
+    set: new Date(Date.UTC(2026, 7, 24, 3, 10, 0))
+  };
+}
+
+test("drawer plain layer speaks novice English with brightness and constellation", () => {
+  const plain = composeTargetPlain(drawerFixture());
+  assert.match(plain, /^Look south, halfway up the sky\. /);
+  assert.match(plain, /Very Bright \u2022 Naked Eye\. Within Virgo\.$/);
+  const setting = { ...drawerFixture(), altitude: -4 };
+  assert.equal(
+    composeTargetPlain(setting),
+    "Jupiter is below the horizon right now. Very Bright \u2022 Naked Eye."
+  );
+  const unnamed = { ...drawerFixture(), constellation: null, displayName: "HR 2491", magnitude: -1.46 };
+  const sirius = composeTargetPlain(unnamed);
+  assert.ok(!sirius.includes("Within"), "omits unknown constellation sentence");
+  assert.match(sirius, /Bright \u2022 Naked Eye\.$/);
+  assert.equal(composeTargetPlain(null), "");
+});
+
+test("drawer strip carries the full monospace telemetry line with graceful dashes", () => {
+  const strip = composeTargetStrip(drawerFixture());
+  assert.equal(
+    strip,
+    [
+      "AZ +168.0\u00B0",
+      "ALT +42.0\u00B0",
+      "RA 13h 25m",
+      "DEC \u221211\u00B0 10\u2032",
+      "MAG \u22122.4",
+      "RISE \u2014",
+      "SET \u2014"
+    ].join(" \u00B7 ").replace(/RISE \u2014/, `RISE ${formatClock(drawerFixture().rise)}`)
+      .replace(/SET \u2014/, `SET ${formatClock(drawerFixture().set)}`)
+  );
+  const sparse = composeTargetStrip({ ...drawerFixture(), rise: null, set: null, rightAscension: Number.NaN });
+  assert.match(sparse, /RA \u2014/);
+  assert.match(sparse, /RISE \u2014/);
+  assert.match(sparse, /SET \u2014/);
+  assert.equal(composeTargetStrip(null), "");
+});
+
+test("aria-live announcements mirror the interaction-flow wording", () => {
+  const announcement = composeSelectionAnnouncement(drawerFixture());
+  assert.equal(announcement, "Selected Jupiter, magnitude \u22122.4, altitude 42 degrees south.");
+  const below = composeSelectionAnnouncement({ ...drawerFixture(), altitude: -2 });
+  assert.equal(below, "Selected Jupiter, magnitude \u22122.4 \u2014 currently below the horizon.");
+  assert.equal(composeSelectionAnnouncement(null), "");
+});
+
+test("getBodyRiseSet matches dedicated Sun/Moon wrappers and stays within its window", () => {
+  const sunTwilight = getTwilightWindows(SUMMER_NIGHT, BERLIN);
+  const sunRiseSet = getBodyRiseSet("Sun", SUMMER_NIGHT, BERLIN);
+  assert.ok(Math.abs(sunRiseSet.rise.getTime() - sunTwilight.sunrise.getTime()) < 1000,
+    "Sun rise must agree with twilight wrapper");
+  assert.ok(Math.abs(sunRiseSet.set.getTime() - sunTwilight.sunset.getTime()) < 1000,
+    "Sun set must agree with twilight wrapper");
+
+  const moonDedicated = getMoonRiseSet(SUMMER_NIGHT, BERLIN);
+  const moonGeneric = getBodyRiseSet("Moon", SUMMER_NIGHT, BERLIN);
+  assert.ok(Math.abs(moonGeneric.rise.getTime() - moonDedicated.rise.getTime()) < 1000);
+  assert.ok(Math.abs(moonGeneric.set.getTime() - moonDedicated.set.getTime()) < 1000);
+
+  const venus = getBodyRiseSet("Venus", SUMMER_NIGHT, BERLIN);
+  for (const instant of [venus.rise, venus.set]) {
+    if (instant === null) continue;
+    const lagHours = (instant.getTime() - SUMMER_NIGHT.getTime()) / 3600000;
+    assert.ok(lagHours > 0 && lagHours <= 48, `Venus event within 2-day search window (${lagHours.toFixed(1)}h)`);
+  }
+  assert.throws(() => getBodyRiseSet("Pluto", SUMMER_NIGHT, BERLIN), RangeError);
+});
+
+test("getStarRiseSet returns physical visibility windows and honest circumpolar nulls", () => {
+  const queriedAtNoon = new Date("2026-02-14T11:00:00Z");
+  const sirius = getStarRiseSet(101.287154 / 15, -16.716116, queriedAtNoon, BERLIN);
+  assert.ok(sirius.rise instanceof Date && sirius.set instanceof Date, "Sirius rises and sets from Berlin in winter");
+  assert.ok(sirius.rise < sirius.set, "star below the horizon at query time rises before it sets");
+  const durationHours = (sirius.set.getTime() - sirius.rise.getTime()) / 3600000;
+  const horizonAltRad = -0.5667 * Math.PI / 180;
+  const phiRad = 48.1374 * Math.PI / 180;
+  const decRad = -16.716116 * Math.PI / 180;
+  const hourAngleDeg = Math.acos(
+    (Math.sin(horizonAltRad) - Math.sin(phiRad) * Math.sin(decRad)) /
+    (Math.cos(phiRad) * Math.cos(decRad))
+  ) * 180 / Math.PI;
+  const expectedDuration = 2 * hourAngleDeg / 360.9856 * 24;
+  assert.ok(durationHours > expectedDuration - 0.05 && durationHours < expectedDuration + 0.05,
+    `Sirius visibility ${durationHours.toFixed(3)}h vs refracted-hour-angle expectation ${expectedDuration.toFixed(3)}h`);
+
+  const polaris = getStarRiseSet(37.95 / 15, 89.26, SUMMER_NIGHT, BERLIN);
+  assert.equal(polaris.rise, null, "Polaris never sets for Berlin");
+  assert.equal(polaris.set, null);
+
+  const achernar = getStarRiseSet(24.428841 / 15, -57.236744, SUMMER_NIGHT, BERLIN);
+  assert.equal(achernar.set, null, "Achernar never rises for Berlin");
+  assert.equal(achernar.rise, null);
+  assert.throws(() => getStarRiseSet(Number.NaN, 10, SUMMER_NIGHT, BERLIN), TypeError);
+});
+
+test("zodiacal constellation mapping follows ecliptic longitude bands", () => {
+  const known = ["Aries","Taurus","Gemini","Cancer","Leo","Virgo","Libra","Scorpius","Ophiuchus","Sagittarius","Capricornus","Aquarius","Pisces"];
+  const augustMoon = getMoonData(SUMMER_NIGHT, BERLIN);
+  const moonConstellation = getZodiacalConstellation(augustMoon.rightAscension, augustMoon.declination);
+  assert.ok(known.includes(moonConstellation), `"${moonConstellation}" inside IAU zodiacal set`);
+
+  assert.ok(Math.abs(eclipticLongitudeOfDate(6, 0) - 90) < 1e-9,
+    "RA 6h Dec 0 is the exact June-solstice ecliptic point");
+  assert.ok(Math.abs(eclipticLongitudeOfDate(12, 0) - 180) < 1e-9,
+    "RA 12h Dec 0 is the exact September-equinox ecliptic point");
+
+  const marchSun = getBodyPosition("Sun", new Date("2026-03-20T15:00:00Z"), BERLIN);
+  assert.equal(getZodiacalConstellation(marchSun.rightAscension, marchSun.declination), "Pisces");
+  const augustSun = getBodyPosition("Sun", SUMMER_NIGHT, BERLIN);
+  assert.equal(getZodiacalConstellation(augustSun.rightAscension, augustSun.declination), "Leo");
+  assert.throws(() => eclipticLongitudeOfDate(Number.NaN, 0), TypeError);
 });

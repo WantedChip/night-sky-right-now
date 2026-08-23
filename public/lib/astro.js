@@ -3,12 +3,17 @@ import {
   Observer,
   Equator,
   Horizon,
+  HorizonFromVector,
   Illumination,
+  MakeTime,
   MoonPhase,
+  RotateVector,
+  Rotation_EQJ_HOR,
   SearchMoonPhase,
   SearchRiseSet,
   SearchAltitude,
-  SearchHourAngle
+  SearchHourAngle,
+  VectorFromSphere
 } from "./vendor/astronomy-engine.js";
 
 export const SUPPORTED_BODIES = [
@@ -33,12 +38,34 @@ const MOON_PHASE_NAMES = [
 ];
 
 const MS_PER_DAY = 86400000;
+const FULL_TURN_DEG = 360;
 const SEARCH_LIMIT_DAYS = 1;
 const NEW_MOON_SCAN_SPAN_DAYS = 31;
 const NEW_MOON_SCAN_STEP_MS = MS_PER_DAY;
 const BISECTION_ITERATIONS = 45;
 const MOON_RISE_SET_LIMIT_DAYS = 2;
 const MOON_PHASE_SEARCH_LIMIT_DAYS = 40;
+const BODY_RISE_SET_LIMIT_DAYS = 2;
+const STAR_HORIZON_ALT_DEG = -0.5667;
+const STAR_SCAN_SPAN_MS = MS_PER_DAY;
+const STAR_SCAN_STEP_MS = 20 * 60000;
+const STAR_BISECTION_ITERATIONS = 24;
+const MEAN_OBLIQUITY_DEG = 23.4392911;
+const ZODIACAL_CONSTELLATIONS = [
+  { name: "Aries", from: 28.46, to: 53.86 },
+  { name: "Taurus", from: 53.86, to: 90.44 },
+  { name: "Gemini", from: 90.44, to: 118.25 },
+  { name: "Cancer", from: 118.25, to: 138.77 },
+  { name: "Leo", from: 138.77, to: 174.03 },
+  { name: "Virgo", from: 174.03, to: 217.83 },
+  { name: "Libra", from: 217.83, to: 241.57 },
+  { name: "Scorpius", from: 241.57, to: 248.42 },
+  { name: "Ophiuchus", from: 248.42, to: 266.56 },
+  { name: "Sagittarius", from: 266.56, to: 300.72 },
+  { name: "Capricornus", from: 300.72, to: 329.71 },
+  { name: "Aquarius", from: 329.71, to: 352.79 },
+  { name: "Pisces", from: 352.79, to: 388.46 }
+];
 
 function forwardDelta(fromDeg, toDeg) {
   let delta = (toDeg - fromDeg) % 360;
@@ -157,6 +184,8 @@ export function getMoonData(date, observer) {
     ageDays: lastNewMoon ? (time.getTime() - lastNewMoon.getTime()) / MS_PER_DAY : null,
     azimuth: position.azimuth,
     altitude: position.altitude,
+    rightAscension: position.rightAscension,
+    declination: position.declination,
     visualMagnitude: position.visualMagnitude
   };
 }
@@ -209,4 +238,80 @@ export function getNextMoonPhases(date) {
     fullMoon: astroTimeToDate(SearchMoonPhase(180, time, MOON_PHASE_SEARCH_LIMIT_DAYS)),
     newMoon: astroTimeToDate(SearchMoonPhase(0, time, MOON_PHASE_SEARCH_LIMIT_DAYS))
   };
+}
+
+function starAltitudeAt(raDeg, decDeg, ms, observer) {
+  const time = MakeTime(new Date(ms));
+  const vector = VectorFromSphere({ lat: decDeg, lon: raDeg, dist: 1 }, time);
+  const horizontal = HorizonFromVector(RotateVector(Rotation_EQJ_HOR(time, observer), vector), null);
+  return horizontal.lat;
+}
+
+function bisectStarCrossing(raDeg, decDeg, observer, loMs, hiMs) {
+  let lo = loMs;
+  let hi = hiMs;
+  const leftBelow = starAltitudeAt(raDeg, decDeg, loMs, observer) < STAR_HORIZON_ALT_DEG;
+  for (let i = 0; i < STAR_BISECTION_ITERATIONS; i++) {
+    const mid = (lo + hi) / 2;
+    const midBelow = starAltitudeAt(raDeg, decDeg, mid, observer) < STAR_HORIZON_ALT_DEG;
+    if (midBelow === leftBelow) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return new Date((lo + hi) / 2);
+}
+
+export function getBodyRiseSet(bodyName, date, observer) {
+  const body = resolveBody(bodyName);
+  const time = normalizeDate(date);
+  const rise = astroTimeToDate(SearchRiseSet(body, observer, +1, time, BODY_RISE_SET_LIMIT_DAYS));
+  const set = astroTimeToDate(SearchRiseSet(body, observer, -1, time, BODY_RISE_SET_LIMIT_DAYS));
+  return { rise, set };
+}
+
+export function getStarRiseSet(rightAscensionHours, declinationDeg, date, observer) {
+  if (!Number.isFinite(rightAscensionHours) || !Number.isFinite(declinationDeg)) {
+    throw new TypeError("getStarRiseSet requires finite right ascension and declination values.");
+  }
+  const raDeg = ((rightAscensionHours * 15) % FULL_TURN_DEG + FULL_TURN_DEG) % FULL_TURN_DEG;
+  const startMs = normalizeDate(date).getTime();
+  let prevMs = startMs;
+  let prevUp = starAltitudeAt(raDeg, declinationDeg, startMs, observer) >= STAR_HORIZON_ALT_DEG;
+  const result = { rise: null, set: null };
+  for (let ms = startMs + STAR_SCAN_STEP_MS; ms <= startMs + STAR_SCAN_SPAN_MS; ms += STAR_SCAN_STEP_MS) {
+    const up = starAltitudeAt(raDeg, declinationDeg, ms, observer) >= STAR_HORIZON_ALT_DEG;
+    if (up !== prevUp) {
+      const crossing = bisectStarCrossing(raDeg, declinationDeg, observer, prevMs, ms);
+      if (prevUp && !result.set) result.set = crossing;
+      else if (!prevUp && !result.rise) result.rise = crossing;
+      prevUp = up;
+    }
+    prevMs = ms;
+    if (result.rise && result.set) break;
+  }
+  return result;
+}
+
+export function eclipticLongitudeOfDate(rightAscensionHours, declinationDeg) {
+  if (!Number.isFinite(rightAscensionHours) || !Number.isFinite(declinationDeg)) {
+    throw new TypeError("eclipticLongitudeOfDate requires finite RA and Dec values.");
+  }
+  const raRad = (rightAscensionHours * 15) * Math.PI / 180;
+  const decRad = declinationDeg * Math.PI / 180;
+  const obliquityRad = MEAN_OBLIQUITY_DEG * Math.PI / 180;
+  const sinLon = Math.sin(raRad) * Math.cos(obliquityRad) + Math.tan(decRad) * Math.sin(obliquityRad);
+  const cosLon = Math.cos(raRad);
+  const lonDeg = Math.atan2(sinLon, cosLon) * 180 / Math.PI;
+  return ((lonDeg % FULL_TURN_DEG) + FULL_TURN_DEG) % FULL_TURN_DEG;
+}
+
+export function getZodiacalConstellation(rightAscensionHours, declinationDeg) {
+  const longitude = eclipticLongitudeOfDate(rightAscensionHours, declinationDeg);
+  const wrapped = longitude < ZODIACAL_CONSTELLATIONS[0].from ? longitude + FULL_TURN_DEG : longitude;
+  const match = ZODIACAL_CONSTELLATIONS.find(
+    (segment) => wrapped >= segment.from && wrapped < segment.to
+  );
+  return match ? match.name : null;
 }

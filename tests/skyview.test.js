@@ -8,7 +8,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const skyviewUrl = pathToFileURL(path.join(ROOT, 'public', 'lib', 'skyview.js')).href;
 const vendorUrl = pathToFileURL(path.join(ROOT, 'public', 'lib', 'vendor', 'astronomy-engine.js')).href;
 
-const { normalizeBearing, projectHorizontal, starRadius, starAlpha, equatorialToHorizontal, illuminatedFraction, brightLimbUnitVector, linkConstellationStars, createSkyView }
+const { normalizeBearing, projectHorizontal, starRadius, starAlpha, equatorialToHorizontal, illuminatedFraction, brightLimbUnitVector, linkConstellationStars, createSkyView, springEase, pickTapTarget, TAP_PROXIMITY_RADIUS_PX, TOUCH_SLOP_PX, RETICLE_ANIMATION_MS }
   = await import(skyviewUrl);
 const { Observer, MakeTime, VectorFromSphere, Rotation_EQJ_HOR, RotateVector, HorizonFromVector }
   = await import(vendorUrl);
@@ -155,6 +155,99 @@ describe('module surface', () => {
     assert.equal(typeof createSkyView, 'function');
     assert.throws(() => createSkyView(null), TypeError);
     assert.throws(() => createSkyView({}), TypeError);
+  });
+});
+
+describe('tap-to-identify interaction constants', () => {
+  it('pins the persona-mandated hitbox, touch-slop and reticle timing values', () => {
+    assert.equal(TAP_PROXIMITY_RADIUS_PX, 32);
+    assert.equal(TOUCH_SLOP_PX, 10);
+    assert.equal(RETICLE_ANIMATION_MS, 350);
+  });
+});
+
+describe('reticle spring easing', () => {
+  it('anchors exactly at both ends of the animation', () => {
+    assert.equal(springEase(0), 0);
+    assert.equal(springEase(1), 1);
+    assert.equal(springEase(-0.5), 0);
+    assert.equal(springEase(1.5), 1);
+    assert.equal(springEase(Number.NaN), 0);
+  });
+
+  it('overshoots past 1.0 mid-flight then settles, per the mechanical spring curve', () => {
+    let peak = -Infinity;
+    for (let p = 0; p <= 1; p += 0.005) {
+      peak = Math.max(peak, springEase(p));
+    }
+    assert.ok(peak > 1.05 && peak < 1.3, `spring peak ${peak.toFixed(3)} outside overshoot band`);
+    const late = springEase(0.92);
+    assert.ok(late > 0.98 && late < 1.02, `late-flight value ${late.toFixed(3)} not settling on target`);
+  });
+
+  it('is monotonic rising to the overshoot peak, then monotonic settling back to 1', () => {
+    let previous = -Infinity;
+    for (let p = 0; p <= 0.55; p += 0.01) {
+      const value = springEase(p);
+      assert.ok(value >= previous, `pre-peak easing regressed at progress ${p}`);
+      previous = value;
+    }
+    let settled = Infinity;
+    for (let p = 0.62; p <= 1; p += 0.01) {
+      const value = springEase(p);
+      assert.ok(value <= settled, `settle phase increased at progress ${p}`);
+      assert.ok(value > 1, 'settle phase stays above the target until the final frame');
+      settled = value;
+    }
+    assert.equal(springEase(1), 1);
+  });
+});
+
+describe('64px proximity tap targeting', () => {
+  const candidates = [
+    { kind: 'star', index: 1, x: CX + 20, y: CY, magnitude: 2.9 },
+    { kind: 'body', name: 'Mars', x: CX + 26, y: CY, magnitude: -1.0 },
+    { kind: 'star', index: 2, x: CX + 31, y: CY, magnitude: 4.4 }
+  ];
+
+  it('locks the brightest body inside the 32px radius even when a dimmer one is nearer', () => {
+    const picked = pickTapTarget(candidates, CX, CY);
+    assert.ok(picked);
+    assert.equal(picked.name, 'Mars');
+  });
+
+  it('rejects every candidate beyond the proximity radius', () => {
+    const far = [{ kind: 'star', index: 5, x: CX + 33, y: CY, magnitude: -8 }];
+    assert.equal(pickTapTarget(far, CX, CY), null);
+    assert.equal(pickTapTarget(candidates, CX, CY, 19), null);
+  });
+
+  it('breaks equal-magnitude ties by screen distance', () => {
+    const tied = [
+      { kind: 'star', index: 10, x: CX + 24, y: CY, magnitude: 1.5 },
+      { kind: 'star', index: 11, x: CX + 6, y: CY, magnitude: 1.5 }
+    ];
+    const picked = pickTapTarget(tied, CX, CY);
+    assert.equal(picked.index, 11);
+  });
+
+  it('honors a custom radius for zoom-dependent hit-testing', () => {
+    const tight = pickTapTarget(candidates, CX, CY, 22);
+    assert.ok(tight);
+    assert.equal(tight.index, 1);
+  });
+
+  it('ignores malformed rows and empty or invalid input', () => {
+    assert.equal(pickTapTarget([], CX, CY), null);
+    assert.equal(pickTapTarget(null, CX, CY), null);
+    assert.equal(pickTapTarget([{ x: CX, y: CY }], CX, CY), null);
+    assert.equal(
+      pickTapTarget([{ x: Number.NaN, y: CY, magnitude: 1 }, { x: CX, y: Number.NaN, magnitude: 1 }], CX, CY),
+      null
+    );
+    assert.equal(pickTapTarget(candidates, Number.NaN, CY), null);
+    assert.equal(pickTapTarget(candidates, CX, CY, 0), null);
+    assert.equal(pickTapTarget(candidates, CX, CY, Number.NaN), null);
   });
 });
 

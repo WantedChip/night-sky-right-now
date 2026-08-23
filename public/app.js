@@ -4,7 +4,8 @@ import {
   getTwilightWindows,
   getMoonRiseSet,
   getMoonTransit,
-  getNextMoonPhases
+  getNextMoonPhases,
+  getVisibleBodies
 } from "./lib/astro.js";
 import { createSkyView } from "./lib/skyview.js";
 import { loadStoredLocation } from "./lib/location.js";
@@ -110,6 +111,112 @@ export function formatDegrees(value, decimals = 1) {
   if (!Number.isFinite(value)) return "—";
   const sign = value < 0 ? "\u2212" : "+";
   return `${sign}${Math.abs(value).toFixed(decimals)}\u00B0`;
+}
+
+const COMPASS_OCTANTS = [
+  { max: 22.5, label: "north" },
+  { max: 67.5, label: "north-east" },
+  { max: 112.5, label: "east" },
+  { max: 157.5, label: "south-east" },
+  { max: 202.5, label: "south" },
+  { max: 247.5, label: "south-west" },
+  { max: 292.5, label: "west" },
+  { max: 337.5, label: "north-west" },
+  { max: 360, label: "north" }
+];
+
+export function describeCompassDirection(azimuthDeg) {
+  if (!Number.isFinite(azimuthDeg)) return null;
+  const bearing = ((azimuthDeg % 360) + 360) % 360;
+  return COMPASS_OCTANTS.find((octant) => bearing < octant.max).label;
+}
+
+export function describeAltitudePhrase(altitudeDeg) {
+  if (!Number.isFinite(altitudeDeg)) return null;
+  if (altitudeDeg <= 0) return "below the horizon";
+  if (altitudeDeg < 8) return "just above the horizon";
+  if (altitudeDeg < 25) return "low in the sky";
+  if (altitudeDeg < 55) return "halfway up the sky";
+  if (altitudeDeg < 75) return "high in the sky";
+  return "nearly overhead";
+}
+
+export function describeBrightness(visualMagnitude) {
+  if (!Number.isFinite(visualMagnitude)) return null;
+  if (visualMagnitude <= -2) return "Very Bright";
+  if (visualMagnitude <= 0.5) return "Bright";
+  if (visualMagnitude <= 2.5) return "Moderately Bright";
+  return "Faint";
+}
+
+export function formatMagnitudeSigned(visualMagnitude) {
+  if (!Number.isFinite(visualMagnitude)) return "—";
+  const sign = visualMagnitude < 0 ? "\u2212" : "+";
+  return `${sign}${Math.abs(visualMagnitude).toFixed(1)}`;
+}
+
+export function formatRAHours(rightAscensionHours) {
+  if (!Number.isFinite(rightAscensionHours)) return "—";
+  const normalized = ((rightAscensionHours % 24) + 24) % 24;
+  let hours = Math.floor(normalized);
+  let minutes = Math.round((normalized - hours) * 60);
+  if (minutes === 60) {
+    minutes = 0;
+    hours = (hours + 1) % 24;
+  }
+  return `${String(hours).padStart(2, "0")}h ${String(minutes).padStart(2, "0")}m`;
+}
+
+export function formatDeclination(declinationDeg) {
+  if (!Number.isFinite(declinationDeg)) return "—";
+  const sign = declinationDeg < 0 ? "\u2212" : "+";
+  const absolute = Math.abs(declinationDeg);
+  let degrees = Math.floor(absolute);
+  let minutes = Math.round((absolute - degrees) * 60);
+  if (minutes === 60) {
+    minutes = 0;
+    degrees += 1;
+  }
+  return `${sign}${String(degrees).padStart(2, "0")}\u00B0 ${String(minutes).padStart(2, "0")}\u2032`;
+}
+
+export function composeTargetPlain(detail) {
+  if (!detail) return "";
+  const direction = describeCompassDirection(detail.azimuth);
+  const altitudePhrase = describeAltitudePhrase(detail.altitude);
+  const brightness = describeBrightness(detail.magnitude) || "Naked Eye";
+  if (detail.altitude <= 0 || !direction || !altitudePhrase) {
+    return `${detail.displayName} is below the horizon right now. ${brightness} \u2022 Naked Eye.`;
+  }
+  const constellationSentence = detail.constellation
+    ? ` Within ${detail.constellation}.`
+    : "";
+  return `Look ${direction}, ${altitudePhrase}. ${brightness} \u2022 Naked Eye.${constellationSentence}`;
+}
+
+export function composeTargetStrip(detail, timeZone = null) {
+  if (!detail) return "";
+  const clock = (date) => (isDate(date) ? formatClock(date, timeZone) : "\u2014");
+  return [
+    `AZ ${formatDegrees(detail.azimuth, 1)}`,
+    `ALT ${formatDegrees(detail.altitude, 1)}`,
+    `RA ${formatRAHours(detail.rightAscension)}`,
+    `DEC ${formatDeclination(detail.declination)}`,
+    `MAG ${formatMagnitudeSigned(detail.magnitude)}`,
+    `RISE ${clock(detail.rise)}`,
+    `SET ${clock(detail.set)}`
+  ].join(" \u00B7 ");
+}
+
+export function composeSelectionAnnouncement(detail) {
+  if (!detail) return "";
+  const magnitude = formatMagnitudeSigned(detail.magnitude);
+  if (detail.altitude <= 0) {
+    return `Selected ${detail.displayName}, magnitude ${magnitude} \u2014 currently below the horizon.`;
+  }
+  const direction = describeCompassDirection(detail.azimuth) || "the sky";
+  const altitude = Math.max(0, Math.round(detail.altitude));
+  return `Selected ${detail.displayName}, magnitude ${magnitude}, altitude ${altitude} degrees ${direction}.`;
 }
 
 export function moonLitPath(phaseAngleDegrees, cx = 48, cy = 48, r = 43) {
@@ -393,14 +500,192 @@ function createSkyViewController(doc) {
   const win = doc.defaultView;
   const canvas = doc.getElementById("sky-canvas");
   if (!win || !canvas) return null;
-  const skyview = createSkyView(canvas);
-  const toggleButton = doc.getElementById("sky-layers-toggle");
+  const byId = (id) => doc.getElementById(id);
+  const els = {
+    drawer: byId("target-drawer"),
+    drawerKind: byId("drawer-kind"),
+    drawerTitle: byId("drawer-title"),
+    drawerClose: byId("drawer-close"),
+    drawerPlain: byId("drawer-plain"),
+    drawerStrip: byId("drawer-strip"),
+    bodiesList: byId("visible-bodies-list"),
+    liveRegion: byId("a11y-live-region")
+  };
+  const DRAWER_TRANSITION_MS = 260;
+
+  const targetHooks = {
+    onTargetSelect(detail) {
+      timeZone = resolveTimeZone(locationRecord?.timezone) || timeZone;
+      highlightListRow(detail.kind === "body" ? detail.name : null);
+      openDrawer(detail);
+      announce(composeSelectionAnnouncement(detail));
+    },
+    onTargetClear() {
+      highlightListRow(null);
+      closeDrawer();
+    }
+  };
+
+  const skyview = createSkyView(canvas, targetHooks);
+  const toggleButton = byId("sky-layers-toggle");
 
   let overlaysEnabled = readOverlayPreference(win.localStorage || {
     getItem: () => null,
     setItem: () => {}
   });
   skyview.setOverlaysEnabled(overlaysEnabled);
+
+  let locationRecord = null;
+  let timeZone = null;
+  let drawerOpen = false;
+  let drawerHideTimer = null;
+  let lastTriggerElement = null;
+
+  function announce(message) {
+    if (!els.liveRegion || !message) return;
+    els.liveRegion.textContent = "";
+    win.setTimeout(() => {
+      els.liveRegion.textContent = message;
+    }, 30);
+  }
+
+  function fillDrawer(detail) {
+    els.drawerKind.textContent = `[ ${detail.kindTag} ]`;
+    els.drawerTitle.textContent = detail.displayName;
+    els.drawerPlain.textContent = composeTargetPlain(detail);
+    els.drawerStrip.textContent = composeTargetStrip(detail, timeZone);
+  }
+
+  function openDrawer(detail) {
+    if (!els.drawer || !els.drawerPlain || !els.drawerStrip || !els.drawerTitle || !els.drawerKind) return;
+    fillDrawer(detail);
+    if (drawerHideTimer !== null) {
+      win.clearTimeout(drawerHideTimer);
+      drawerHideTimer = null;
+    }
+    if (!drawerOpen) {
+      lastTriggerElement = doc.activeElement instanceof win.HTMLElement ? doc.activeElement : null;
+      drawerOpen = true;
+      els.drawer.removeAttribute("hidden");
+      win.requestAnimationFrame(() => {
+        win.requestAnimationFrame(() => els.drawer.classList.add("is-open"));
+      });
+    }
+    if (els.drawerClose) els.drawerClose.disabled = false;
+  }
+
+  function closeDrawer() {
+    if (!els.drawer || !drawerOpen) return;
+    drawerOpen = false;
+    if (els.drawerClose) els.drawerClose.disabled = true;
+    els.drawer.classList.remove("is-open");
+    if (drawerHideTimer !== null) win.clearTimeout(drawerHideTimer);
+    drawerHideTimer = win.setTimeout(() => {
+      drawerHideTimer = null;
+      if (!drawerOpen) els.drawer.setAttribute("hidden", "");
+    }, DRAWER_TRANSITION_MS);
+    if (lastTriggerElement && typeof lastTriggerElement.focus === "function") {
+      lastTriggerElement.focus();
+    }
+    lastTriggerElement = null;
+  }
+
+  function highlightListRow(name) {
+    if (!els.bodiesList) return;
+    for (const row of els.bodiesList.querySelectorAll(".body-row")) {
+      const active = row.dataset.body === name;
+      row.classList.toggle("is-active", active);
+      row.setAttribute("aria-pressed", String(active));
+    }
+  }
+
+  function renderVisibleList() {
+    if (!els.bodiesList) return;
+    const visible = locationRecord
+      ? getVisibleBodies(new Date(), observerForList())
+      : [];
+    els.bodiesList.textContent = "";
+    if (!visible.length) {
+      const empty = doc.createElement("li");
+      empty.className = "empty-note";
+      empty.textContent = "No naked-eye planets or the Moon are above your horizon right now.";
+      els.bodiesList.appendChild(empty);
+      return;
+    }
+    for (const body of visible) {
+      const item = doc.createElement("li");
+      const row = doc.createElement("button");
+      row.type = "button";
+      row.className = "body-row";
+      row.dataset.body = body.body;
+      const direction = describeCompassDirection(body.azimuth) || "the sky";
+      const altitude = Math.max(0, Math.round(body.altitude));
+      row.setAttribute(
+        "aria-label",
+        `${body.body}, visual magnitude ${formatMagnitudeSigned(body.visualMagnitude)}, ${altitude} degrees above the ${direction} horizon — select target`
+      );
+      const nameSpan = doc.createElement("span");
+      nameSpan.className = "body-row-name";
+      nameSpan.textContent = body.body;
+      const subSpan = doc.createElement("span");
+      subSpan.className = "body-row-sub";
+      subSpan.textContent = `${direction.charAt(0).toUpperCase()}${direction.slice(1)} \u00B7 ${altitude}\u00B0 up`;
+      const magSpan = doc.createElement("span");
+      magSpan.className = "body-row-mag telemetry";
+      magSpan.textContent = `MAG ${formatMagnitudeSigned(body.visualMagnitude)}`;
+      row.append(nameSpan, subSpan, magSpan);
+      row.addEventListener("click", () => {
+        if (!skyview.selectBody(body.body)) {
+          announce(`${body.body} has moved below the horizon.`);
+          renderVisibleList();
+          return;
+        }
+        lastTriggerElement = row;
+      });
+      item.appendChild(row);
+      els.bodiesList.appendChild(item);
+    }
+    highlightListRow(skyview.getSelection()?.name ?? null);
+  }
+
+  let cachedObserver = null;
+  function observerForList() {
+    if (!locationRecord ||
+        !Number.isFinite(locationRecord.lat) || !Number.isFinite(locationRecord.lon)) {
+      return null;
+    }
+    try {
+      if (!cachedObserver) {
+        cachedObserver = getObserver(
+          locationRecord.lat,
+          locationRecord.lon,
+          Number.isFinite(locationRecord.elevation) ? locationRecord.elevation : 0
+        );
+      }
+      return cachedObserver;
+    } catch {
+      return null;
+    }
+  }
+
+  if (els.drawerClose) {
+    els.drawerClose.disabled = false;
+    els.drawerClose.addEventListener("click", () => skyview.clearSelection());
+  }
+  if (els.drawer) {
+    els.drawer.addEventListener("transitionend", (event) => {
+      if (event.target === els.drawer && !drawerOpen) {
+        els.drawer.setAttribute("hidden", "");
+      }
+    });
+  }
+  doc.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !drawerOpen) return;
+    const dialog = byId("location-dialog");
+    if (dialog && dialog.open) return;
+    event.preventDefault();
+    skyview.clearSelection();
+  });
 
   function syncToggleButton() {
     toggleButton.setAttribute("aria-pressed", String(overlaysEnabled));
@@ -416,12 +701,19 @@ function createSkyViewController(doc) {
     });
   }
 
-  function resolveObserver(record) {
+  function applyLocation(record) {
     if (!record || typeof record !== "object" ||
         !Number.isFinite(record.lat) || !Number.isFinite(record.lon)) {
+      locationRecord = null;
+      cachedObserver = null;
       skyview.setObserver(null);
+      skyview.clearSelection();
+      renderVisibleList();
       return;
     }
+    locationRecord = record;
+    cachedObserver = null;
+    timeZone = resolveTimeZone(record.timezone);
     try {
       skyview.setObserver(
         getObserver(
@@ -433,11 +725,23 @@ function createSkyViewController(doc) {
     } catch {
       skyview.setObserver(null);
     }
+    skyview.clearSelection();
+    renderVisibleList();
   }
 
-  win.addEventListener("locationchange", (event) => resolveObserver(event.detail));
-  win.setInterval(() => skyview.setTime(new Date()), REFRESH_INTERVAL_MS);
-  resolveObserver(loadStoredLocation());
+  function onIntervalTick() {
+    skyview.setTime(new Date());
+    if (drawerOpen) {
+      const detail = skyview.getSelection();
+      if (detail) fillDrawer(detail);
+      else closeDrawer();
+    }
+    renderVisibleList();
+  }
+
+  win.addEventListener("locationchange", (event) => applyLocation(event.detail));
+  win.setInterval(onIntervalTick, REFRESH_INTERVAL_MS);
+  applyLocation(loadStoredLocation());
   skyview.setTime(new Date());
   canvas.skyViewController = skyview;
   return skyview;

@@ -4,7 +4,7 @@ import {
   Rotation_EQD_HOR,
   Rotation_EQJ_EQD
 } from "./vendor/astronomy-engine.js";
-import { getBodyPosition, getMoonData, SUPPORTED_BODIES } from "./astro.js";
+import { getBodyPosition, getBodyRiseSet, getMoonData, getStarRiseSet, getZodiacalConstellation, SUPPORTED_BODIES } from "./astro.js";
 
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
@@ -50,6 +50,20 @@ const BODY_LABEL_ALPHA = 0.85;
 const CONSTELLATION_LINE_ALPHA = 0.25;
 const CONSTELLATION_NAME_ALPHA = 0.72;
 const CONSTELLATION_FONT_SIZE_PX = 9;
+export const TAP_PROXIMITY_RADIUS_PX = 32;
+export const TOUCH_SLOP_PX = 10;
+export const RETICLE_ANIMATION_MS = 350;
+const RETICLE_BRACKET_HALF_PX = 14;
+const RETICLE_START_SCALE = 2.6;
+const RETICLE_ARM_RATIO = 0.42;
+const RETICLE_LABEL_GAP_PX = 8;
+const RETICLE_LINE_WIDTH = 2;
+const RETICLE_LABEL_ALPHA = 0.95;
+const SPRING_CONTROL_X1 = 0.34;
+const SPRING_CONTROL_Y1 = 1.56;
+const SPRING_CONTROL_X2 = 0.64;
+const SPRING_CONTROL_Y2 = 1;
+const SPRING_SOLVER_ITERATIONS = 40;
 
 export function normalizeBearing(degrees) {
   const value = Number(degrees);
@@ -82,6 +96,53 @@ export function illuminatedFraction(elongationDeg) {
   if (!Number.isFinite(elongationDeg)) return 0;
   const angle = ((elongationDeg % FULL_TURN_DEG) + FULL_TURN_DEG) % FULL_TURN_DEG;
   return (1 - Math.cos(angle * DEG2RAD)) / 2;
+}
+
+function cubicBezierAxis(t, c1, c2) {
+  const inv = 1 - t;
+  return 3 * inv * inv * t * c1 + 3 * inv * t * t * c2 + t * t * t;
+}
+
+export function springEase(progress) {
+  if (!Number.isFinite(progress)) return 0;
+  const clamped = Math.min(1, Math.max(0, progress));
+  if (clamped === 0 || clamped === 1) return clamped;
+  let low = 0;
+  let high = 1;
+  for (let i = 0; i < SPRING_SOLVER_ITERATIONS; i++) {
+    const mid = (low + high) / 2;
+    if (cubicBezierAxis(mid, SPRING_CONTROL_X1, SPRING_CONTROL_X2) < clamped) {
+      low = mid;
+    } else {
+      high = mid;
+    }
+  }
+  const parameter = (low + high) / 2;
+  return cubicBezierAxis(parameter, SPRING_CONTROL_Y1, SPRING_CONTROL_Y2);
+}
+
+export function pickTapTarget(candidates, x, y, radiusPx = TAP_PROXIMITY_RADIUS_PX) {
+  if (!Array.isArray(candidates) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  if (!Number.isFinite(radiusPx) || radiusPx <= 0) return null;
+  let best = null;
+  let bestDistanceSq = Infinity;
+  for (const candidate of candidates) {
+    if (!candidate || !Number.isFinite(candidate.x) || !Number.isFinite(candidate.y)) continue;
+    if (!Number.isFinite(candidate.magnitude)) continue;
+    const dx = candidate.x - x;
+    const dy = candidate.y - y;
+    const distanceSq = dx * dx + dy * dy;
+    if (distanceSq > radiusPx * radiusPx) continue;
+    if (
+      !best ||
+      candidate.magnitude < best.magnitude ||
+      (candidate.magnitude === best.magnitude && distanceSq < bestDistanceSq)
+    ) {
+      best = candidate;
+      bestDistanceSq = distanceSq;
+    }
+  }
+  return best;
 }
 
 function horizontalVector(azimuthDeg, altitudeDeg) {
@@ -268,7 +329,7 @@ function fillCircle(ctx, x, y, radius) {
   ctx.fill();
 }
 
-export function createSkyView(canvas) {
+export function createSkyView(canvas, hooks = {}) {
   if (!canvas || typeof canvas.getContext !== "function") {
     throw new TypeError("createSkyView requires an HTMLCanvasElement.");
   }
@@ -292,7 +353,11 @@ export function createSkyView(canvas) {
     constellationData: null,
     constellationStatus: "idle",
     lastConstellationAttemptMs: 0,
-    constellationLinks: null
+    constellationLinks: null,
+    starConstellations: null,
+    selection: null,
+    reticle: { active: false, startMs: 0, fromX: 0, fromY: 0 },
+    reducedMotion: false
   };
 
   const layout = {
@@ -305,10 +370,20 @@ export function createSkyView(canvas) {
     laidOut: false
   };
 
-  const pointer = { active: false, pointerId: -1, lastX: 0 };
+  const pointer = {
+    active: false,
+    pointerId: -1,
+    lastX: 0,
+    lastY: 0,
+    startX: 0,
+    startY: 0,
+    travelSq: 0,
+    panning: false
+  };
   const scratch = { x: new Float32Array(0), y: new Float32Array(0), magnitude: new Float32Array(0), altitude: new Float32Array(0) };
   let resizeObserver = null;
   let themeObserver = null;
+  let reducedMotionQuery = null;
 
   function acquireScratch(count) {
     if (scratch.x.length < count) {
@@ -390,6 +465,17 @@ export function createSkyView(canvas) {
       state.catalog && state.constellationData
         ? linkConstellationStars(state.catalog, state.constellationData)
         : null;
+    if (state.constellationLinks && state.catalog) {
+      const map = new Map();
+      for (const group of state.constellationLinks.groups) {
+        for (const index of group.indices) {
+          if (!map.has(index)) map.set(index, group.name);
+        }
+      }
+      state.starConstellations = map;
+    } else {
+      state.starConstellations = null;
+    }
   }
 
   function recomputeAstro() {
@@ -431,7 +517,9 @@ export function createSkyView(canvas) {
             azimuth: moon.azimuth,
             altitude: moon.altitude,
             magnitude: moon.visualMagnitude,
-            elongationDeg: moon.phaseAngleDegrees
+            elongationDeg: moon.phaseAngleDegrees,
+            rightAscension: moon.rightAscension,
+            declination: moon.declination
           });
         } else {
           const position = getBodyPosition(name, date, state.observer);
@@ -440,7 +528,9 @@ export function createSkyView(canvas) {
             azimuth: position.azimuth,
             altitude: position.altitude,
             magnitude: position.visualMagnitude,
-            elongationDeg: null
+            elongationDeg: null,
+            rightAscension: position.rightAscension,
+            declination: position.declination
           });
         }
       }
@@ -603,6 +693,16 @@ export function createSkyView(canvas) {
       if (body.name === name) return body;
     }
     return null;
+  }
+
+  function starDisplayName(index) {
+    const catalog = state.catalog;
+    if (!catalog) return "";
+    const proper = catalog.names[index];
+    if (proper) return proper;
+    const bayer = catalog.bayers[index];
+    if (bayer) return bayer;
+    return `HR ${catalog.ids[index]}`;
   }
 
   function glyphRadius(body) {
@@ -798,6 +898,258 @@ export function createSkyView(canvas) {
     if (supportsLetterSpacing) ctx.letterSpacing = "0px";
   }
 
+  function nowMs() {
+    return typeof win.performance?.now === "function" ? win.performance.now() : Date.now();
+  }
+
+  function resolveSelectionCore(selection) {
+    if (!selection) return null;
+    if (selection.kind === "body") {
+      const body = findSnapshotBody(selection.name);
+      if (!body) return null;
+      const kindTag =
+        body.name === "Sun" ? "SUN" : body.name === "Moon" ? "MOON" : "PLANET";
+      return {
+        kind: "body",
+        kindTag,
+        name: body.name,
+        displayName: body.name,
+        azimuth: body.azimuth,
+        altitude: body.altitude,
+        magnitude: body.magnitude,
+        rightAscension: Number.isFinite(body.rightAscension) ? body.rightAscension : null,
+        declination: Number.isFinite(body.declination) ? body.declination : null
+      };
+    }
+    if (selection.kind === "star") {
+      const catalog = state.catalog;
+      if (!catalog || !Number.isInteger(selection.index) || selection.index < 0 || selection.index >= catalog.count) {
+        return null;
+      }
+      const index = selection.index;
+      return {
+        kind: "star",
+        kindTag: "STAR",
+        index,
+        name: `HR ${catalog.ids[index]}`,
+        displayName: starDisplayName(index),
+        azimuth: catalog.azimuths[index],
+        altitude: catalog.altitudes[index],
+        magnitude: catalog.magnitudes[index],
+        rightAscension: catalog.rightAscensions[index] / 15,
+        declination: catalog.declinations[index]
+      };
+    }
+    return null;
+  }
+
+  function resolveConstellation(core) {
+    if (!core || !Number.isFinite(core.rightAscension) || !Number.isFinite(core.declination)) return null;
+    if (core.kind === "body") {
+      try {
+        return getZodiacalConstellation(core.rightAscension, core.declination);
+      } catch {
+        return null;
+      }
+    }
+    return state.starConstellations?.get(core.index) || null;
+  }
+
+  function resolveRiseSet(core) {
+    if (!core || !state.observer) return { rise: null, set: null };
+    try {
+      if (core.kind === "body") {
+        return getBodyRiseSet(core.name, new Date(state.timeMs), state.observer);
+      }
+      const catalog = state.catalog;
+      const index = core.index;
+      return getStarRiseSet(
+        catalog.rightAscensions[index] / 15,
+        catalog.declinations[index],
+        new Date(state.timeMs),
+        state.observer
+      );
+    } catch {
+      return { rise: null, set: null };
+    }
+  }
+
+  function buildTargetDetail() {
+    const core = resolveSelectionCore(state.selection);
+    if (!core) return null;
+    const riseSet = resolveRiseSet(core);
+    return {
+      ...core,
+      constellation: resolveConstellation(core),
+      rise: riseSet.rise instanceof Date ? riseSet.rise : null,
+      set: riseSet.set instanceof Date ? riseSet.set : null,
+      timeMs: state.timeMs
+    };
+  }
+
+  function hitTest(x, y) {
+    if (!layout.laidOut || !state.observer) return null;
+    if (state.astroDirty) recomputeAstro();
+    const cx = layout.centerX;
+    const cy = layout.centerY;
+    const radius = layout.radius;
+    const candidates = [];
+    const catalog = state.catalog;
+    if (catalog) {
+      for (let i = 0; i < catalog.count; i++) {
+        const altitude = catalog.altitudes[i];
+        if (altitude <= STAR_FADE_END_ALT_DEG) continue;
+        const point = projectHorizontal(catalog.azimuths[i], altitude, cx, cy, radius, state.headingDeg);
+        const dxCenter = point.x - cx;
+        const dyCenter = point.y - cy;
+        if (dxCenter * dxCenter + dyCenter * dyCenter > (radius + 2) * (radius + 2)) continue;
+        candidates.push({
+          kind: "star",
+          index: i,
+          x: point.x,
+          y: point.y,
+          magnitude: catalog.magnitudes[i]
+        });
+      }
+    }
+    for (const body of state.bodies) {
+      if (body.altitude <= STAR_FADE_END_ALT_DEG) continue;
+      const point = projectHorizontal(body.azimuth, body.altitude, cx, cy, radius, state.headingDeg);
+      const dxCenter = point.x - cx;
+      const dyCenter = point.y - cy;
+      if (dxCenter * dxCenter + dyCenter * dyCenter > (radius + 6) * (radius + 6)) continue;
+      candidates.push({
+        kind: "body",
+        name: body.name,
+        x: point.x,
+        y: point.y,
+        magnitude: body.magnitude
+      });
+    }
+    return pickTapTarget(candidates, x, y, TAP_PROXIMITY_RADIUS_PX);
+  }
+
+  function selectionScreenPoint(selection) {
+    const core = resolveSelectionCore(selection);
+    if (!core) return null;
+    return projectHorizontal(
+      core.azimuth,
+      core.altitude,
+      layout.centerX,
+      layout.centerY,
+      layout.radius,
+      state.headingDeg
+    );
+  }
+
+  function applySelection(candidate) {
+    const previousPoint = state.selection ? selectionScreenPoint(state.selection) : null;
+    state.selection = candidate.kind === "body"
+      ? { kind: "body", name: candidate.name }
+      : { kind: "star", index: candidate.index };
+    const target = selectionScreenPoint(state.selection);
+    if (target) {
+      state.reticle.active = true;
+      state.reticle.startMs = nowMs();
+      state.reticle.fromX = previousPoint ? previousPoint.x : target.x;
+      state.reticle.fromY = previousPoint ? previousPoint.y : target.y;
+    }
+    markDirty();
+  }
+
+  function selectBody(name) {
+    if (typeof name !== "string" || !state.observer) return false;
+    if (state.astroDirty) recomputeAstro();
+    const requested = String(name).trim().toLowerCase();
+    const body = state.bodies.find((entry) => entry.name.toLowerCase() === requested);
+    if (!body || body.altitude <= STAR_FADE_END_ALT_DEG) return false;
+    applySelection({ kind: "body", name: body.name });
+    const detail = buildTargetDetail();
+    if (detail && typeof hooks.onTargetSelect === "function") hooks.onTargetSelect(detail);
+    return true;
+  }
+
+  function clearSelection(notify = true) {
+    const had = Boolean(state.selection);
+    state.selection = null;
+    state.reticle.active = false;
+    if (had) markDirty();
+    if (notify && typeof hooks.onTargetClear === "function") hooks.onTargetClear();
+  }
+
+  function getSelection() {
+    return state.selection ? buildTargetDetail() : null;
+  }
+
+  function handleTap(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    const hit = hitTest(x, y);
+    if (!hit) {
+      clearSelection();
+      return;
+    }
+    applySelection(hit);
+    const detail = buildTargetDetail();
+    if (detail && typeof hooks.onTargetSelect === "function") hooks.onTargetSelect(detail);
+  }
+
+  function drawReticle(view) {
+    const core = resolveSelectionCore(state.selection);
+    if (!core || core.altitude <= STAR_FADE_END_ALT_DEG || !layout.laidOut) return;
+    const { cx, cy, radius, palette } = view;
+    const target = projectHorizontal(
+      core.azimuth,
+      core.altitude,
+      cx,
+      cy,
+      radius,
+      state.headingDeg
+    );
+    let x = target.x;
+    let y = target.y;
+    let half = RETICLE_BRACKET_HALF_PX;
+    if (state.reticle.active) {
+      const duration = state.reducedMotion ? 0 : RETICLE_ANIMATION_MS;
+      const progress = duration === 0 ? 1 : clamp((nowMs() - state.reticle.startMs) / duration, 0, 1);
+      const eased = springEase(progress);
+      x = state.reticle.fromX + (target.x - state.reticle.fromX) * eased;
+      y = state.reticle.fromY + (target.y - state.reticle.fromY) * eased;
+      half = RETICLE_BRACKET_HALF_PX * RETICLE_START_SCALE +
+        (RETICLE_BRACKET_HALF_PX - RETICLE_BRACKET_HALF_PX * RETICLE_START_SCALE) * eased;
+      if (progress >= 1) {
+        state.reticle.active = false;
+      } else {
+        markDirty();
+      }
+    }
+    ctx.strokeStyle = view.palette.gold;
+    ctx.lineWidth = RETICLE_LINE_WIDTH;
+    const arm = half * RETICLE_ARM_RATIO;
+    ctx.beginPath();
+    for (const [signX, signY] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      const cornerX = x + signX * half;
+      const cornerY = y + signY * half;
+      ctx.moveTo(cornerX - signX * arm, cornerY);
+      ctx.lineTo(cornerX, cornerY);
+      ctx.lineTo(cornerX, cornerY - signY * arm);
+    }
+    ctx.stroke();
+    const label = `${core.displayName.toUpperCase()} \u00B7 MAG ${formatReticleMagnitude(core.magnitude)}`;
+    ctx.font = `600 10px ${FONT_TELEMETRY}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.fillStyle = rgba(palette.goldRgb, RETICLE_LABEL_ALPHA);
+    ctx.fillText(label, x, y - half - RETICLE_LABEL_GAP_PX);
+  }
+
+  function formatReticleMagnitude(magnitude) {
+    if (!Number.isFinite(magnitude)) return "\u2014";
+    const sign = magnitude < 0 ? "\u2212" : "+";
+    return `${sign}${Math.abs(magnitude).toFixed(1)}`;
+  }
+
   function drawSkyContent(view) {
     if (state.astroDirty) recomputeAstro();
     clipToHorizon(view, () => {
@@ -880,6 +1232,7 @@ export function createSkyView(canvas) {
     drawHorizonRing(view);
     drawCardinalLabels(view);
     drawStatusHint(view);
+    drawReticle(view);
     return true;
   }
 
@@ -887,18 +1240,30 @@ export function createSkyView(canvas) {
     if (event.pointerType === "mouse" && event.button !== 0) return;
     pointer.active = true;
     pointer.pointerId = event.pointerId;
+    pointer.startX = event.clientX;
+    pointer.startY = event.clientY;
     pointer.lastX = event.clientX;
+    pointer.lastY = event.clientY;
+    pointer.travelSq = 0;
+    pointer.panning = false;
     try {
       canvas.setPointerCapture(event.pointerId);
     } catch {
     }
-    canvas.classList.add("is-panning");
   }
 
   function handlePointerMove(event) {
     if (!pointer.active || event.pointerId !== pointer.pointerId) return;
     const deltaX = event.clientX - pointer.lastX;
+    const deltaY = event.clientY - pointer.lastY;
     pointer.lastX = event.clientX;
+    pointer.lastY = event.clientY;
+    pointer.travelSq += deltaX * deltaX + deltaY * deltaY;
+    if (!pointer.panning) {
+      if (pointer.travelSq <= TOUCH_SLOP_PX * TOUCH_SLOP_PX) return;
+      pointer.panning = true;
+      canvas.classList.add("is-panning");
+    }
     if (deltaX === 0 || layout.cssWidth <= 0) return;
     const degreesPerPixel = HALF_TURN_DEG / Math.max(layout.cssWidth, 320);
     state.headingDeg = normalizeBearing(state.headingDeg - deltaX * degreesPerPixel);
@@ -907,18 +1272,24 @@ export function createSkyView(canvas) {
 
   function handlePointerEnd(event) {
     if (!pointer.active || event.pointerId !== pointer.pointerId) return;
+    const wasTap = !pointer.panning && event.type === "pointerup";
+    const tapX = event.clientX;
+    const tapY = event.clientY;
     pointer.active = false;
     pointer.pointerId = -1;
+    pointer.panning = false;
     canvas.classList.remove("is-panning");
     if (canvas.hasPointerCapture && canvas.hasPointerCapture(event.pointerId)) {
       canvas.releasePointerCapture(event.pointerId);
     }
+    if (wasTap) handleTap(tapX, tapY);
   }
 
   function setObserver(observer) {
     if (state.observer === observer) return;
     state.observer = observer || null;
     state.astroDirty = true;
+    clearSelection(false);
     if (state.observer) ensureCatalog();
     markDirty();
   }
@@ -977,12 +1348,21 @@ export function createSkyView(canvas) {
     }
     if (resizeObserver) resizeObserver.disconnect();
     if (themeObserver) themeObserver.disconnect();
+    if (reducedMotionQuery && typeof reducedMotionQuery.removeEventListener === "function") {
+      reducedMotionQuery.removeEventListener("change", onReducedMotionChange);
+    }
+    reducedMotionQuery = null;
     win.removeEventListener("resize", onWindowResize);
     canvas.removeEventListener("pointerdown", handlePointerDown);
     canvas.removeEventListener("pointermove", handlePointerMove);
     canvas.removeEventListener("pointerup", handlePointerEnd);
     canvas.removeEventListener("pointercancel", handlePointerEnd);
     canvas.removeEventListener("lostpointercapture", handlePointerEnd);
+  }
+
+  function onReducedMotionChange(event) {
+    state.reducedMotion = event.matches;
+    markDirty();
   }
 
   function onWindowResize() {
@@ -999,6 +1379,15 @@ export function createSkyView(canvas) {
   if (typeof win.ResizeObserver === "function") {
     resizeObserver = new win.ResizeObserver(syncSize);
     resizeObserver.observe(canvas.parentElement || canvas);
+  }
+  if (typeof win.matchMedia === "function") {
+    reducedMotionQuery = win.matchMedia("(prefers-reduced-motion: reduce)");
+    state.reducedMotion = Boolean(reducedMotionQuery.matches);
+    if (typeof reducedMotionQuery.addEventListener === "function") {
+      reducedMotionQuery.addEventListener("change", onReducedMotionChange);
+    } else if (typeof reducedMotionQuery.addListener === "function") {
+      reducedMotionQuery.addListener(onReducedMotionChange);
+    }
   }
   if (typeof win.MutationObserver === "function" && doc.body) {
     themeObserver = new win.MutationObserver(markDirty);
@@ -1019,6 +1408,9 @@ export function createSkyView(canvas) {
     getHeading,
     setOverlaysEnabled,
     getOverlaysEnabled,
+    selectBody,
+    clearSelection,
+    getSelection,
     project,
     markDirty,
     destroy

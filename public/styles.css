@@ -1117,3 +1117,56 @@ main > .empty-note {
   line-height: 1.2;
 }
 
+.drawer {
+  transform: translateY(calc(100% + var(--space-6)));
+  opacity: 0;
+  transition:
+    transform var(--motion-base) var(--motion-ease-out),
+    opacity var(--motion-base) var(--motion-ease-out);
+}
+
+.drawer.is-open {
+  transform: translateY(0);
+  opacity: 1;
+}
+
+.body-row-name {
+  flex: none;
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.body-row-sub {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-muted);
+  font-size: 0.8125rem;
+}
+
+.body-row-mag {
+  flex: none;
+  padding: var(--space-1) var(--space-2);
+  background-color: var(--color-surface-active);
+  border: var(--hairline) solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+}
+
+.body-row.is-active {
+  background-color: var(--color-surface-elevated);
+  border-color: var(--color-celestial-gold);
+  box-shadow: inset 2px 0 0 var(--color-celestial-gold);
+  color: var(--color-text-primary);
+}
+
+.body-row:focus-visible {
+  outline-offset: -2px;
+}
+
