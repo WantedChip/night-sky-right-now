@@ -1212,6 +1212,43 @@ main > .empty-note {
   line-height: 1.2;
 }
 
+.event-list {
+  list-style: none;
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  border-top: var(--hairline) solid var(--color-border-subtle);
+}
+
+.event-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+}
+
+.event-list li + li {
+  border-top: var(--hairline) solid var(--color-border-subtle);
+}
+
+.event-name {
+  min-width: 0;
+  color: var(--color-text-secondary);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.event-countdown {
+  flex: none;
+  color: var(--color-text-muted);
+  font-family: var(--font-telemetry);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  line-height: 1.35;
+}
+
 .drawer {
   transform: translateY(calc(100% + var(--space-6)));
   opacity: 0;

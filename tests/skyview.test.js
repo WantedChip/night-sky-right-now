@@ -8,7 +8,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const skyviewUrl = pathToFileURL(path.join(ROOT, 'public', 'lib', 'skyview.js')).href;
 const vendorUrl = pathToFileURL(path.join(ROOT, 'public', 'lib', 'vendor', 'astronomy-engine.js')).href;
 
-const { normalizeBearing, projectHorizontal, starRadius, starAlpha, equatorialToHorizontal, illuminatedFraction, brightLimbUnitVector, linkConstellationStars, createSkyView, springEase, pickTapTarget, TAP_PROXIMITY_RADIUS_PX, TOUCH_SLOP_PX, RETICLE_ANIMATION_MS }
+const { normalizeBearing, projectHorizontal, starRadius, starAlpha, equatorialToHorizontal, illuminatedFraction, brightLimbUnitVector, linkConstellationStars, createSkyView, springEase, pickTapTarget, validateRadiantMarker, TAP_PROXIMITY_RADIUS_PX, TOUCH_SLOP_PX, RETICLE_ANIMATION_MS }
   = await import(skyviewUrl);
 const { Observer, MakeTime, VectorFromSphere, Rotation_EQJ_HOR, RotateVector, HorizonFromVector }
   = await import(vendorUrl);
@@ -343,5 +343,27 @@ describe('constellation asterism linking', () => {
     assert.throws(() => linkConstellationStars(catalog, null), TypeError);
     assert.throws(() => linkConstellationStars(catalog, 42), TypeError);
     assert.throws(() => linkConstellationStars(null, constellationsJson), TypeError);
+  });
+});
+
+describe('radiant marker validation', () => {
+  it('passes null through and normalizes valid markers', () => {
+    assert.equal(validateRadiantMarker(null), null);
+    assert.equal(validateRadiantMarker(undefined), null);
+    assert.deepEqual(
+      validateRadiantMarker({ name: '  Perseids  ', raDeg: 48, decDeg: 58 }),
+      { name: 'Perseids', raDeg: 48, decDeg: 58 }
+    );
+  });
+
+  it('rejects malformed radiant coordinates at the root cause', () => {
+    assert.throws(() => validateRadiantMarker('Perseids'), TypeError);
+    assert.throws(() => validateRadiantMarker([]), TypeError);
+    assert.throws(() => validateRadiantMarker({ name: '   ', raDeg: 10, decDeg: 0 }), TypeError);
+    assert.throws(() => validateRadiantMarker({ name: 'X', raDeg: 360, decDeg: 0 }), TypeError);
+    assert.throws(() => validateRadiantMarker({ name: 'X', raDeg: -1, decDeg: 0 }), TypeError);
+    assert.throws(() => validateRadiantMarker({ name: 'X', raDeg: Number.NaN, decDeg: 0 }), TypeError);
+    assert.throws(() => validateRadiantMarker({ name: 'X', raDeg: 10, decDeg: -90.5 }), TypeError);
+    assert.throws(() => validateRadiantMarker({ name: 'X', raDeg: 10, decDeg: 90.5 }), TypeError);
   });
 });

@@ -5,16 +5,26 @@ import {
   getMoonRiseSet,
   getMoonTransit,
   getNextMoonPhases,
-  getVisibleBodies
+  getVisibleBodies,
+  getStarRiseSet
 } from "./lib/astro.js";
-import { createSkyView } from "./lib/skyview.js";
+import { createSkyView, equatorialToHorizontal } from "./lib/skyview.js";
 import { createTimeControl } from "./lib/timecontrol.js";
+import {
+  getNextLunarEclipse,
+  getNextSolarEclipse,
+  getSeasonEvents,
+  getUpcomingOppositions
+} from "./lib/events.js";
 import { loadStoredLocation } from "./lib/location.js";
 
 const REFRESH_INTERVAL_MS = 30000;
 const MINUTE_MS = 60000;
 const HOUR_MS = 3600000;
 const DAY_MS = 86400000;
+const EVENT_LIST_HORIZON_DAYS = 400;
+const EVENT_LIST_MAX_ITEMS = 5;
+const SHOWER_CATALOG_RETRY_MS = 60000;
 
 const OVERLAY_PREF_KEY = "nightsky_settings";
 
@@ -278,6 +288,292 @@ function pickNextEvent(current, followup, now) {
   return null;
 }
 
+const SHOWER_MONTH_KEYS = ["name", "peakMonth", "peakDay", "startWindow", "endWindow", "zhr", "radiant", "velocityKmS", "parentBody", "tips"];
+
+function requireMonthDay(value, label, index) {
+  if (!value || typeof value !== "object" ||
+      !Number.isInteger(value.month) || value.month < 1 || value.month > 12 ||
+      !Number.isInteger(value.day) || value.day < 1 || value.day > 31) {
+    throw new TypeError(`Meteor shower ${index}: ${label} must be {month: 1-12, day: 1-31}.`);
+  }
+  return { month: value.month, day: value.day };
+}
+
+function validateShower(entry, index) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    throw new TypeError(`Meteor shower ${index} must be an object.`);
+  }
+  for (const key of SHOWER_MONTH_KEYS) {
+    if (!(key in entry)) {
+      throw new TypeError(`Meteor shower ${index} is missing required field "${key}".`);
+    }
+  }
+  if (typeof entry.name !== "string" || !entry.name.trim()) {
+    throw new TypeError(`Meteor shower ${index}: name must be a non-empty string.`);
+  }
+  if (!Number.isInteger(entry.peakMonth) || entry.peakMonth < 1 || entry.peakMonth > 12 ||
+      !Number.isInteger(entry.peakDay) || entry.peakDay < 1 || entry.peakDay > 31) {
+    throw new TypeError(`Meteor shower ${index}: peakMonth/peakDay out of range.`);
+  }
+  const peakHourUtc = Number.isFinite(entry.peakHourUtc) ? entry.peakHourUtc : 0;
+  if (peakHourUtc < 0 || peakHourUtc >= 24) {
+    throw new TypeError(`Meteor shower ${index}: peakHourUtc must be in [0, 24).`);
+  }
+  const startWindow = requireMonthDay(entry.startWindow, "startWindow", index);
+  const endWindow = requireMonthDay(entry.endWindow, "endWindow", index);
+  if (!Number.isFinite(entry.zhr) || entry.zhr <= 0) {
+    throw new TypeError(`Meteor shower ${index}: zhr must be a positive number.`);
+  }
+  if (!entry.radiant || typeof entry.radiant !== "object" ||
+      typeof entry.radiant.constellation !== "string" || !entry.radiant.constellation.trim() ||
+      !Number.isFinite(entry.radiant.raDeg) || entry.radiant.raDeg < 0 || entry.radiant.raDeg >= 360 ||
+      !Number.isFinite(entry.radiant.decDeg) || entry.radiant.decDeg < -90 || entry.radiant.decDeg > 90) {
+    throw new TypeError(`Meteor shower ${index}: radiant needs constellation, raDeg [0,360) and decDeg [-90,90].`);
+  }
+  if (!Number.isFinite(entry.velocityKmS) || entry.velocityKmS <= 0) {
+    throw new TypeError(`Meteor shower ${index}: velocityKmS must be a positive number.`);
+  }
+  if (typeof entry.parentBody !== "string" || !entry.parentBody.trim()) {
+    throw new TypeError(`Meteor shower ${index}: parentBody must be a non-empty string.`);
+  }
+  let tips = [];
+  if (Array.isArray(entry.tips)) {
+    tips = entry.tips.map((tip, tipIndex) => {
+      if (typeof tip !== "string" || !tip.trim()) {
+        throw new TypeError(`Meteor shower ${index}: tip ${tipIndex} must be a non-empty string.`);
+      }
+      return tip;
+    });
+  } else {
+    throw new TypeError(`Meteor shower ${index}: tips must be an array of strings.`);
+  }
+  return {
+    name: entry.name.trim(),
+    peakMonth: entry.peakMonth,
+    peakDay: entry.peakDay,
+    peakHourUtc,
+    startWindow,
+    endWindow,
+    zhr: entry.zhr,
+    radiant: {
+      constellation: entry.radiant.constellation.trim(),
+      raDeg: entry.radiant.raDeg,
+      decDeg: entry.radiant.decDeg
+    },
+    velocityKmS: entry.velocityKmS,
+    parentBody: entry.parentBody.trim(),
+    tips
+  };
+}
+
+export function parseShowerCalendar(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new TypeError("Meteor shower calendar payload must be an object.");
+  }
+  if (!Array.isArray(payload.showers) || payload.showers.length === 0) {
+    throw new TypeError("Meteor shower calendar requires a non-empty showers array.");
+  }
+  return payload.showers.map(validateShower);
+}
+
+function monthDayKey(monthDay) {
+  return monthDay.month * 100 + monthDay.day;
+}
+
+export function showerOccurrence(shower, startYear) {
+  const windowStartMs = Date.UTC(startYear, shower.startWindow.month - 1, shower.startWindow.day);
+  const crossesNewYear = monthDayKey(shower.endWindow) < monthDayKey(shower.startWindow);
+  const windowEndExclusiveMs = Date.UTC(
+    startYear + (crossesNewYear ? 1 : 0),
+    shower.endWindow.month - 1,
+    shower.endWindow.day + 1
+  );
+  const peakCrossesNewYear =
+    monthDayKey({ month: shower.peakMonth, day: shower.peakDay }) < monthDayKey(shower.startWindow);
+  const peakMs = Date.UTC(
+    startYear + (peakCrossesNewYear ? 1 : 0),
+    shower.peakMonth - 1,
+    shower.peakDay,
+    shower.peakHourUtc
+  );
+  return { windowStartMs, windowEndExclusiveMs, peakMs };
+}
+
+export function resolveShowerState(showers, nowMs) {
+  if (!Array.isArray(showers) || showers.length === 0) {
+    throw new TypeError("resolveShowerState requires a non-empty showers array.");
+  }
+  if (!Number.isFinite(nowMs)) {
+    throw new TypeError("resolveShowerState requires a finite nowMs timestamp.");
+  }
+  const year = new Date(nowMs).getUTCFullYear();
+  let active = null;
+  let featured = null;
+  for (const shower of showers) {
+    for (let y = year - 1; y <= year + 1; y++) {
+      const occurrence = { shower, ...showerOccurrence(shower, y) };
+      const withinWindow =
+        nowMs >= occurrence.windowStartMs && nowMs < occurrence.windowEndExclusiveMs;
+      if (withinWindow &&
+          (!active ||
+            occurrence.shower.zhr > active.shower.zhr ||
+            (occurrence.shower.zhr === active.shower.zhr && occurrence.peakMs < active.peakMs))) {
+        active = occurrence;
+      }
+      if (occurrence.peakMs > nowMs && (!featured || occurrence.peakMs < featured.peakMs)) {
+        featured = occurrence;
+      }
+    }
+  }
+  if (!featured) {
+    return { active: null, featured: null, featuredActive: false, fadingActive: null };
+  }
+  const featuredActive = nowMs >= featured.windowStartMs && nowMs < featured.windowEndExclusiveMs;
+  const fadingActive = active && !featuredActive ? active : null;
+  return { active, featured, featuredActive, fadingActive };
+}
+
+export function translateZhr(zhr) {
+  if (!Number.isFinite(zhr) || zhr <= 0) {
+    throw new TypeError("translateZhr requires a positive finite ZHR value.");
+  }
+  const rounded = Math.round(zhr);
+  const intensityBand =
+    rounded >= 100 ? "major display" :
+    rounded >= 50 ? "strong display" :
+    rounded >= 15 ? "moderate display" : "modest display";
+  return { phrase: `Up to ${rounded} per hour`, perHourLabel: `${rounded}/hr`, intensityBand };
+}
+
+export function formatPeakCountdownWords(deltaMs) {
+  if (!Number.isFinite(deltaMs) || deltaMs <= 0) return "now";
+  const hours = deltaMs / HOUR_MS;
+  if (hours < 24) return "within hours";
+  if (hours < 48) return "tomorrow";
+  return `in ${Math.floor(hours / 24)} days`;
+}
+
+export function composeShowerPlain({
+  name,
+  deltaMs,
+  peakDateLabel,
+  ratePhrase,
+  adviceText = null,
+  featuredActive = false,
+  fadingName = null
+}) {
+  const parts = [];
+  if (fadingName) parts.push(`${fadingName} are still active, tapering off.`);
+  const countdownWords = formatPeakCountdownWords(deltaMs);
+  const lead = featuredActive
+    ? `${name} are active now — peak ${countdownWords}`
+    : `${name} peak ${countdownWords}`;
+  parts.push(`${lead} (${peakDateLabel}).`);
+  parts.push(`${ratePhrase} under dark skies.`);
+  if (adviceText) parts.push(adviceText);
+  return parts.join(" ");
+}
+
+export function composeShowerStrip({
+  featuredActive = false,
+  deltaMs,
+  peakLabel,
+  raHours,
+  decDeg,
+  azimuth = null,
+  altitude = null
+}) {
+  const parts = [];
+  if (featuredActive) parts.push("ACTIVE NOW");
+  parts.push(`COUNTDOWN ${formatCountdownDH(deltaMs)}`);
+  parts.push(`PEAK ${peakLabel}`);
+  parts.push(`RAD ${formatRAHours(raHours)} ${formatDeclination(decDeg)}`);
+  if (Number.isFinite(azimuth) && Number.isFinite(altitude) && altitude > 0) {
+    parts.push(`AZ ${formatDegrees(azimuth, 0)} ALT ${formatDegrees(altitude, 0)}`);
+  }
+  return parts.join(" \u00B7 ");
+}
+
+const SEASON_EVENT_LABELS = {
+  marchEquinox: "March Equinox",
+  juneSolstice: "June Solstice",
+  septemberEquinox: "September Equinox",
+  decemberSolstice: "December Solstice"
+};
+
+const ECLIPSE_KIND_LABELS = {
+  penumbral: "Penumbral",
+  partial: "Partial",
+  annular: "Annular",
+  total: "Total"
+};
+
+export function eclipseEventLabel(kind, which) {
+  const word = ECLIPSE_KIND_LABELS[String(kind ?? "").toLowerCase()];
+  if (!word || (which !== "solar" && which !== "lunar")) return null;
+  return `${word} ${which === "solar" ? "Solar Eclipse" : "Lunar Eclipse"}`;
+}
+
+export function mergeSeasonEvents(currentYearSeasons, nextYearSeasons, nowMs) {
+  if (!Number.isFinite(nowMs)) {
+    throw new TypeError("mergeSeasonEvents requires a finite nowMs timestamp.");
+  }
+  const merged = {};
+  const sources = [
+    currentYearSeasons && typeof currentYearSeasons === "object" ? currentYearSeasons : {},
+    nextYearSeasons && typeof nextYearSeasons === "object" ? nextYearSeasons : {}
+  ];
+  for (const key of Object.keys(SEASON_EVENT_LABELS)) {
+    const candidates = sources
+      .map((source) => source[key])
+      .filter((time) => time instanceof Date && Number.isFinite(time.getTime()));
+    if (!candidates.length) continue;
+    merged[key] =
+      candidates.find((time) => time.getTime() > nowMs) ??
+      candidates.reduce((earliest, time) => (time.getTime() < earliest.getTime() ? time : earliest));
+  }
+  return merged;
+}
+
+export function assembleCelestialEvents(
+  { seasons = {}, solarEclipse = null, lunarEclipse = null, oppositions = [] },
+  nowMs,
+  horizonDays = EVENT_LIST_HORIZON_DAYS
+) {
+  if (!Number.isFinite(nowMs)) {
+    throw new TypeError("assembleCelestialEvents requires a finite nowMs timestamp.");
+  }
+  const horizonMs = nowMs + horizonDays * DAY_MS;
+  const items = [];
+  const push = (time, label, kind) => {
+    if (time instanceof Date && Number.isFinite(time.getTime()) &&
+        time.getTime() > nowMs && time.getTime() <= horizonMs) {
+      items.push({ label, time, kind });
+    }
+  };
+  for (const [key, label] of Object.entries(SEASON_EVENT_LABELS)) {
+    push(seasons?.[key] ?? null, label, "season");
+  }
+  if (solarEclipse && solarEclipse.peak instanceof Date) {
+    push(solarEclipse.peak, eclipseEventLabel(solarEclipse.kind, "solar") || "Solar Eclipse", "eclipse-solar");
+  }
+  if (lunarEclipse && lunarEclipse.peak instanceof Date) {
+    push(lunarEclipse.peak, eclipseEventLabel(lunarEclipse.kind, "lunar") || "Lunar Eclipse", "eclipse-lunar");
+  }
+  if (Array.isArray(oppositions)) {
+    for (const opposition of oppositions) {
+      if (opposition && typeof opposition.body === "string") {
+        push(opposition.time, `${opposition.body} Opposition`, "opposition");
+      }
+    }
+  }
+  items.sort((a, b) => a.time.getTime() - b.time.getTime());
+  return items.slice(0, EVENT_LIST_MAX_ITEMS).map((item) => ({
+    ...item,
+    countdownMs: item.time.getTime() - nowMs
+  }));
+}
+
 function createDashboard(doc, options = {}) {
   const byId = (id) => doc.getElementById(id);
   const els = {
@@ -297,7 +593,13 @@ function createDashboard(doc, options = {}) {
     fullChip: byId("next-full-chip"),
     newChip: byId("next-new-chip"),
     moonPlain: byId("moon-plain"),
-    moonStrip: byId("moon-phase-strip")
+    moonStrip: byId("moon-phase-strip"),
+    meteorPlain: byId("meteor-plain"),
+    nextShower: byId("next-shower"),
+    showerPeak: byId("shower-peak"),
+    showerZhr: byId("shower-zhr"),
+    meteorStrip: byId("meteor-strip"),
+    eventsList: byId("events-list")
   };
 
   const required = Object.values(els);
@@ -306,10 +608,11 @@ function createDashboard(doc, options = {}) {
   const win = doc.defaultView;
   const getTime = typeof options.getTime === "function" ? options.getTime : () => new Date();
   const isFrozen = typeof options.isFrozen === "function" ? options.isFrozen : () => false;
+  const onRadiantChange = typeof options.onRadiantChange === "function" ? options.onRadiantChange : () => {};
   const segments = Array.from(els.twilightBar.querySelectorAll(".twilight-seg"));
   const standby = new Map();
   for (const [key, el] of Object.entries(els)) {
-    if (el === els.twilightBar) continue;
+    if (el === els.twilightBar || el === els.eventsList) continue;
     standby.set(el, {
       text: el.textContent,
       title: el.getAttribute("title"),
@@ -317,8 +620,51 @@ function createDashboard(doc, options = {}) {
     });
   }
   const standbyBarLabel = els.twilightBar.getAttribute("aria-label");
+  const standbyEventsHtml = els.eventsList.innerHTML;
 
-  const state = { observer: null, timeZone: null };
+  const state = {
+    observer: null,
+    timeZone: null,
+    showers: null,
+    showersFailedAtMs: 0,
+    lastRadiantKey: "\u0000unset"
+  };
+
+  let loadingShowers = false;
+
+  function emitRadiant(marker) {
+    const key = marker ? `${marker.name}|${marker.raDeg}|${marker.decDeg}` : "null";
+    if (key === state.lastRadiantKey) return;
+    state.lastRadiantKey = key;
+    try {
+      onRadiantChange(marker);
+    } catch {
+    }
+  }
+
+  function loadShowers() {
+    if (state.showers || loadingShowers) return;
+    const now = Date.now();
+    if (state.showersFailedAtMs && now - state.showersFailedAtMs < SHOWER_CATALOG_RETRY_MS) return;
+    loadingShowers = true;
+    fetch(new URL("./data/meteor-showers.json", import.meta.url))
+      .then((response) => {
+        if (!response.ok) throw new Error(`Shower catalog HTTP ${response.status}`);
+        return response.json();
+      })
+      .then((payload) => {
+        loadingShowers = false;
+        state.showers = parseShowerCalendar(payload);
+        state.showersFailedAtMs = 0;
+        update(getTime());
+      })
+      .catch(() => {
+        loadingShowers = false;
+        state.showersFailedAtMs = Date.now();
+        if (!state.observer) renderStandbyCards();
+        else els.meteorPlain.textContent = "Shower calendar unavailable — retrying shortly.";
+      });
+  }
 
   function setClock(el, date) {
     el.textContent = date ? formatClock(date, state.timeZone) : "\u2014";
@@ -332,6 +678,7 @@ function createDashboard(doc, options = {}) {
       if (snapshot.path !== null) el.setAttribute("d", snapshot.path);
     }
     els.twilightBar.setAttribute("aria-label", standbyBarLabel);
+    els.eventsList.innerHTML = standbyEventsHtml;
     for (const segment of segments) {
       segment.removeAttribute("style");
       segment.hidden = false;
@@ -435,8 +782,143 @@ function createDashboard(doc, options = {}) {
       `\u00B7 ALT ${formatDegrees(moon.altitude)} \u00B7 AZ ${formatDegrees(moon.azimuth, 0)}`;
   }
 
+  function radiantHorizontalFor(raDeg, decDeg, now) {
+    if (!state.observer) return null;
+    try {
+      return equatorialToHorizontal(raDeg, decDeg, now, state.observer);
+    } catch {
+      return null;
+    }
+  }
+
+  function composeRadiantAdvice(raDeg, decDeg, now) {
+    const horizontal = radiantHorizontalFor(raDeg, decDeg, now);
+    if (horizontal && horizontal.altitude > 0) {
+      const direction = describeCompassDirection(horizontal.azimuth);
+      const altitudePhrase = describeAltitudePhrase(horizontal.altitude);
+      if (direction && altitudePhrase) return `Look toward the ${direction}, ${altitudePhrase}.`;
+    }
+    if (state.observer) {
+      try {
+        const riseSet = getStarRiseSet(raDeg / 15, decDeg, now, state.observer);
+        if (riseSet.rise instanceof Date) {
+          return `Its radiant rises at ${formatClock(riseSet.rise, state.timeZone)}.`;
+        }
+        return "Its radiant stays below the horizon tonight.";
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  function renderCelestialEventList(now) {
+    const pieces = { seasons: {}, solarEclipse: null, lunarEclipse: null, oppositions: [] };
+    try {
+      pieces.seasons = mergeSeasonEvents(
+        getSeasonEvents(now.getUTCFullYear()),
+        getSeasonEvents(now.getUTCFullYear() + 1),
+        now.getTime()
+      );
+    } catch {
+    }
+    try {
+      pieces.solarEclipse = getNextSolarEclipse(now);
+    } catch {
+    }
+    try {
+      pieces.lunarEclipse = getNextLunarEclipse(now);
+    } catch {
+    }
+    try {
+      pieces.oppositions = getUpcomingOppositions(now);
+    } catch {
+    }
+    const items = assembleCelestialEvents(pieces, now.getTime());
+    els.eventsList.textContent = "";
+    if (!items.length) {
+      const empty = doc.createElement("li");
+      empty.className = "empty-note";
+      empty.textContent = "No notable celestial events within the next year.";
+      els.eventsList.appendChild(empty);
+      return;
+    }
+    for (const item of items) {
+      const row = doc.createElement("li");
+      const nameSpan = doc.createElement("span");
+      nameSpan.className = "event-name";
+      nameSpan.textContent = item.label;
+      const countdownSpan = doc.createElement("span");
+      countdownSpan.className = "event-countdown telemetry-normal";
+      countdownSpan.textContent =
+        `${formatCountdownDH(item.countdownMs)} \u00B7 ${formatDateShort(item.time, state.timeZone)}`;
+      row.title = item.time.toISOString();
+      row.append(nameSpan, countdownSpan);
+      els.eventsList.appendChild(row);
+    }
+  }
+
+  function renderEventsCard(now) {
+    if (!state.showers) {
+      loadShowers();
+      return;
+    }
+    const resolved = resolveShowerState(state.showers, now.getTime());
+    if (!resolved.featured) {
+      els.meteorPlain.textContent = "No meteor shower calendar entries could be resolved.";
+      emitRadiant(null);
+      return;
+    }
+    const featured = resolved.featured;
+    const shower = featured.shower;
+    const rate = translateZhr(shower.zhr);
+    const deltaMs = featured.peakMs - now.getTime();
+    const peakDate = new Date(featured.peakMs);
+    const peakLabel = `${formatDateShort(peakDate, state.timeZone)} ${formatClock(peakDate, state.timeZone)}`;
+    const fadingName = resolved.fadingActive ? resolved.fadingActive.shower.name : null;
+
+    els.meteorPlain.textContent = composeShowerPlain({
+      name: shower.name,
+      deltaMs,
+      peakDateLabel: formatDateShort(peakDate, state.timeZone),
+      ratePhrase: rate.phrase,
+      adviceText: composeRadiantAdvice(shower.radiant.raDeg, shower.radiant.decDeg, now),
+      featuredActive: resolved.featuredActive,
+      fadingName
+    });
+    els.meteorPlain.title = shower.tips.join(" ");
+    els.nextShower.textContent = `${shower.name} \u00B7 ${resolved.featuredActive ? "ACTIVE" : "INCOMING"}`;
+    els.showerPeak.textContent = peakLabel;
+    els.showerPeak.title = peakDate.toISOString();
+    els.showerZhr.textContent = `${rate.perHourLabel} IDEAL`;
+
+    const horizontal = radiantHorizontalFor(shower.radiant.raDeg, shower.radiant.decDeg, now);
+    els.meteorStrip.textContent = composeShowerStrip({
+      featuredActive: resolved.featuredActive,
+      deltaMs,
+      peakLabel,
+      raHours: shower.radiant.raDeg / 15,
+      decDeg: shower.radiant.decDeg,
+      azimuth: horizontal ? horizontal.azimuth : null,
+      altitude: horizontal ? horizontal.altitude : null
+    });
+
+    renderCelestialEventList(now);
+
+    if (resolved.active) {
+      emitRadiant({
+        name: resolved.active.shower.name,
+        raDeg: resolved.active.shower.radiant.raDeg,
+        decDeg: resolved.active.shower.radiant.decDeg
+      });
+    } else {
+      emitRadiant(null);
+    }
+  }
+
   function renderStandbyCards() {
     renderStandby();
+    emitRadiant(null);
   }
 
   function update(now = null) {
@@ -455,6 +937,11 @@ function createDashboard(doc, options = {}) {
     } catch {
       renderMoonFailure();
     }
+    try {
+      renderEventsCard(moment);
+    } catch {
+      renderEventsFailure();
+    }
   }
 
   function renderSunFailure() {
@@ -465,11 +952,15 @@ function createDashboard(doc, options = {}) {
     els.moonPlain.textContent = "Lunar telemetry is unavailable right now — retrying shortly.";
   }
 
+  function renderEventsFailure() {
+    els.meteorPlain.textContent = "Celestial event telemetry is unavailable right now — retrying shortly.";
+  }
+
   function applyLocation(record) {
     if (!record || typeof record !== "object") {
       state.observer = null;
       state.timeZone = null;
-      renderStandby();
+      renderStandbyCards();
       return;
     }
     try {
@@ -481,7 +972,7 @@ function createDashboard(doc, options = {}) {
     } catch {
       state.observer = null;
       state.timeZone = null;
-      renderStandby();
+      renderStandbyCards();
       return;
     }
     state.timeZone = resolveTimeZone(record.timezone);
@@ -492,6 +983,7 @@ function createDashboard(doc, options = {}) {
   win.setInterval(() => {
     if (!isFrozen()) update(getTime());
   }, REFRESH_INTERVAL_MS);
+  loadShowers();
   applyLocation(loadStoredLocation());
 
   return { update, applyLocation };
@@ -782,13 +1274,20 @@ export function initApp(doc = document) {
   if (!win) return null;
 
   let timeControl = null;
+  let sky = null;
   const getTime = () => (timeControl ? timeControl.getTargetTime() : new Date());
   const isFrozen = () => Boolean(timeControl && timeControl.isSimulating());
 
   const dashboard = doc.getElementById("card-sun-twilight")
-    ? initDashboard(doc, { getTime, isFrozen })
+    ? initDashboard(doc, {
+        getTime,
+        isFrozen,
+        onRadiantChange: (marker) => {
+          if (sky) sky.setRadiant(marker);
+        }
+      })
     : null;
-  const sky = doc.getElementById("sky-canvas") ? initSkyView(doc, { getTime, isFrozen }) : null;
+  sky = doc.getElementById("sky-canvas") ? initSkyView(doc, { getTime, isFrozen }) : null;
   timeControl = createTimeControl(doc, {
     onAnnounce: (message) => announceToRegion(doc, win, message)
   });

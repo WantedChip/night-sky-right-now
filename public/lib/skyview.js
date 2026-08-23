@@ -59,6 +59,13 @@ const RETICLE_ARM_RATIO = 0.42;
 const RETICLE_LABEL_GAP_PX = 8;
 const RETICLE_LINE_WIDTH = 2;
 const RETICLE_LABEL_ALPHA = 0.95;
+const RADIANT_BURST_ARM_COUNT = 8;
+const RADIANT_BURST_INNER_PX = 3.5;
+const RADIANT_BURST_LONG_ARM_PX = 12;
+const RADIANT_BURST_SHORT_ARM_PX = 8.5;
+const RADIANT_CORE_RADIUS_PX = 2;
+const RADIANT_LABEL_GAP_PX = 9;
+const RADIANT_LABEL_ALPHA = 0.95;
 const SPRING_CONTROL_X1 = 0.34;
 const SPRING_CONTROL_Y1 = 1.56;
 const SPRING_CONTROL_X2 = 0.64;
@@ -329,6 +336,22 @@ function fillCircle(ctx, x, y, radius) {
   ctx.fill();
 }
 
+export function validateRadiantMarker(marker) {
+  if (marker === null || marker === undefined) return null;
+  if (typeof marker !== "object" || Array.isArray(marker)) {
+    throw new TypeError("Radiant marker must be an object with name, raDeg and decDeg, or null.");
+  }
+  const name = typeof marker.name === "string" ? marker.name.trim() : "";
+  if (!name) throw new TypeError("Radiant marker requires a non-empty name string.");
+  if (!Number.isFinite(marker.raDeg) || marker.raDeg < 0 || marker.raDeg >= FULL_TURN_DEG) {
+    throw new TypeError("Radiant marker raDeg must be a finite number in [0, 360).");
+  }
+  if (!Number.isFinite(marker.decDeg) || marker.decDeg < -QUARTER_TURN_DEG || marker.decDeg > QUARTER_TURN_DEG) {
+    throw new TypeError("Radiant marker decDeg must be a finite number in [-90, 90].");
+  }
+  return { name, raDeg: marker.raDeg, decDeg: marker.decDeg };
+}
+
 export function createSkyView(canvas, hooks = {}) {
   if (!canvas || typeof canvas.getContext !== "function") {
     throw new TypeError("createSkyView requires an HTMLCanvasElement.");
@@ -357,7 +380,9 @@ export function createSkyView(canvas, hooks = {}) {
     starConstellations: null,
     selection: null,
     reticle: { active: false, startMs: 0, fromX: 0, fromY: 0 },
-    reducedMotion: false
+    reducedMotion: false,
+    radiant: null,
+    radiantHorizontal: null
   };
 
   const layout = {
@@ -480,12 +505,15 @@ export function createSkyView(canvas, hooks = {}) {
 
   function recomputeAstro() {
     const catalog = state.catalog;
-    if (catalog && state.observer) {
+    let combined = null;
+    if (state.observer) {
       const time = MakeTime(new Date(state.timeMs));
-      const combined = CombineRotation(
+      combined = CombineRotation(
         Rotation_EQJ_EQD(time),
         Rotation_EQD_HOR(time, state.observer)
       ).rot;
+    }
+    if (catalog && combined) {
       const { rightAscensions, declinations, azimuths, altitudes } = catalog;
       for (let i = 0; i < catalog.count; i++) {
         const horizontal = rotateEquatorialToHorizontal(
@@ -496,6 +524,15 @@ export function createSkyView(canvas, hooks = {}) {
         azimuths[i] = horizontal.azimuth;
         altitudes[i] = horizontal.altitude;
       }
+    }
+    if (state.radiant && combined) {
+      state.radiantHorizontal = rotateEquatorialToHorizontal(
+        combined,
+        state.radiant.raDeg,
+        state.radiant.decDeg
+      );
+    } else {
+      state.radiantHorizontal = null;
     }
     recomputeBodies();
     state.astroDirty = false;
@@ -817,6 +854,49 @@ export function createSkyView(canvas, hooks = {}) {
       else if (body.name === "Moon") drawMoon(view, point, body);
       else drawPlanet(view, point, body);
     }
+  }
+
+  function drawRadiant(view) {
+    const radiant = state.radiant;
+    const horizontal = state.radiantHorizontal;
+    if (!radiant || !horizontal || !state.observer) return;
+    if (horizontal.altitude <= STAR_FADE_END_ALT_DEG) return;
+    const { cx, cy, radius, palette } = view;
+    const point = projectHorizontal(
+      horizontal.azimuth,
+      horizontal.altitude,
+      cx,
+      cy,
+      radius,
+      state.headingDeg
+    );
+    ctx.strokeStyle = rgba(palette.orangeRgb, 0.9);
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    for (let arm = 0; arm < RADIANT_BURST_ARM_COUNT; arm++) {
+      const angle = (arm / RADIANT_BURST_ARM_COUNT) * Math.PI * 2 + Math.PI / RADIANT_BURST_ARM_COUNT;
+      const outer = arm % 2 === 0 ? RADIANT_BURST_LONG_ARM_PX : RADIANT_BURST_SHORT_ARM_PX;
+      ctx.moveTo(
+        point.x + Math.cos(angle) * RADIANT_BURST_INNER_PX,
+        point.y + Math.sin(angle) * RADIANT_BURST_INNER_PX
+      );
+      ctx.lineTo(
+        point.x + Math.cos(angle) * outer,
+        point.y + Math.sin(angle) * outer
+      );
+    }
+    ctx.stroke();
+    ctx.fillStyle = rgba(palette.orangeRgb, 1);
+    fillCircle(ctx, point.x, point.y, RADIANT_CORE_RADIUS_PX);
+    ctx.font = `600 10px ${FONT_TELEMETRY}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = rgba(palette.orangeRgb, RADIANT_LABEL_ALPHA);
+    ctx.fillText(
+      `${radiant.name.toUpperCase()} RADIANT`,
+      point.x,
+      point.y + RADIANT_BURST_LONG_ARM_PX + RADIANT_LABEL_GAP_PX
+    );
   }
 
   function drawBodyLabels(view) {
@@ -1159,6 +1239,7 @@ export function createSkyView(canvas, hooks = {}) {
       if (state.showOverlays) drawConstellationLayer(view);
       drawStars(view);
       drawBodies(view);
+      drawRadiant(view);
       if (state.showOverlays) drawBodyLabels(view);
       drawAzimuthTicks(view);
     });
@@ -1316,6 +1397,32 @@ export function createSkyView(canvas, hooks = {}) {
     return state.headingDeg;
   }
 
+  function setRadiant(marker) {
+    const validated = validateRadiantMarker(marker);
+    if (validated && state.radiant &&
+        validated.name === state.radiant.name &&
+        validated.raDeg === state.radiant.raDeg &&
+        validated.decDeg === state.radiant.decDeg) {
+      return;
+    }
+    state.radiant = validated;
+    state.radiantHorizontal = null;
+    state.astroDirty = true;
+    markDirty();
+  }
+
+  function getRadiant() {
+    if (!state.radiant) return null;
+    const horizontal = state.astroDirty ? null : state.radiantHorizontal;
+    return {
+      name: state.radiant.name,
+      raDeg: state.radiant.raDeg,
+      decDeg: state.radiant.decDeg,
+      azimuth: horizontal ? horizontal.azimuth : null,
+      altitude: horizontal ? horizontal.altitude : null
+    };
+  }
+
   function setOverlaysEnabled(enabled) {
     const value = Boolean(enabled);
     if (value === state.showOverlays) return;
@@ -1408,6 +1515,8 @@ export function createSkyView(canvas, hooks = {}) {
     getHeading,
     setOverlaysEnabled,
     getOverlaysEnabled,
+    setRadiant,
+    getRadiant,
     selectBody,
     clearSelection,
     getSelection,

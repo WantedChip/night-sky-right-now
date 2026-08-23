@@ -1,0 +1,148 @@
+{
+  "schema": "night-sky.meteor-showers/1",
+  "conventions": {
+    "months": "Month fields are integers 1-12 with January = 1.",
+    "peakAnchorUtc": "peakHourUtc is an approximate annual peak instant quoted in Universal Time; the true maximum shifts by hours from year to year.",
+    "windows": "startWindow and endWindow are inclusive calendar-date activity windows; windows that cross the new year (Quadrantids) resume in January of the following calendar year.",
+    "coordinates": "radiant.raDeg and radiant.decDeg are J2000 equatorial coordinates of the shower radiant center, in degrees.",
+    "zhr": "zhr is the Zenithal Hourly Rate: meteors per hour under perfectly dark skies with the radiant at the zenith; real observed rates are lower."
+  },
+  "showers": [
+    {
+      "name": "Quadrantids",
+      "peakMonth": 1,
+      "peakDay": 3,
+      "peakHourUtc": 22,
+      "startWindow": { "month": 12, "day": 28 },
+      "endWindow": { "month": 1, "day": 12 },
+      "zhr": 120,
+      "radiant": { "constellation": "Boötes", "raDeg": 230.0, "decDeg": 49.0 },
+      "velocityKmS": 41,
+      "parentBody": "Asteroid 2003 EH1",
+      "tips": [
+        "The sharpest major peak of the year — most activity lands inside six hours.",
+        "Best rates come after midnight as the radiant climbs high in the north-east.",
+        "January cold is the real hazard — dress far warmer than feels necessary."
+      ]
+    },
+    {
+      "name": "Lyrids",
+      "peakMonth": 4,
+      "peakDay": 22,
+      "peakHourUtc": 18,
+      "startWindow": { "month": 4, "day": 14 },
+      "endWindow": { "month": 4, "day": 30 },
+      "zhr": 18,
+      "radiant": { "constellation": "Lyra", "raDeg": 271.0, "decDeg": 34.0 },
+      "velocityKmS": 49,
+      "parentBody": "Comet C/1861 G1 Thatcher",
+      "tips": [
+        "Known for bright trains that linger several seconds after the flash.",
+        "A modest display that rewards genuinely dark rural skies.",
+        "The radiant is high all night from northern viewing sites."
+      ]
+    },
+    {
+      "name": "Eta Aquariids",
+      "peakMonth": 5,
+      "peakDay": 5,
+      "peakHourUtc": 20,
+      "startWindow": { "month": 4, "day": 19 },
+      "endWindow": { "month": 5, "day": 28 },
+      "zhr": 50,
+      "radiant": { "constellation": "Aquarius", "raDeg": 338.0, "decDeg": -1.0 },
+      "velocityKmS": 66,
+      "parentBody": "Comet 1P/Halley",
+      "tips": [
+        "Swift meteors with long glowing trains — dust left by Halley's Comet.",
+        "Southern observers get the best view; the radiant stays low farther north.",
+        "The pre-dawn hours always give the strongest rates."
+      ]
+    },
+    {
+      "name": "Perseids",
+      "peakMonth": 8,
+      "peakDay": 12,
+      "peakHourUtc": 14,
+      "startWindow": { "month": 7, "day": 17 },
+      "endWindow": { "month": 8, "day": 24 },
+      "zhr": 100,
+      "radiant": { "constellation": "Perseus", "raDeg": 48.0, "decDeg": 58.0 },
+      "velocityKmS": 59,
+      "parentBody": "Comet 109P/Swift-Tuttle",
+      "tips": [
+        "The year's most popular shower thanks to warm August nights.",
+        "Rates build steadily after midnight toward the pre-dawn maximum.",
+        "Watch for bright fireballs among the steady trickle of meteors."
+      ]
+    },
+    {
+      "name": "Orionids",
+      "peakMonth": 10,
+      "peakDay": 21,
+      "peakHourUtc": 23,
+      "startWindow": { "month": 10, "day": 2 },
+      "endWindow": { "month": 11, "day": 7 },
+      "zhr": 25,
+      "radiant": { "constellation": "Orion", "raDeg": 95.0, "decDeg": 16.0 },
+      "velocityKmS": 66,
+      "parentBody": "Comet 1P/Halley",
+      "tips": [
+        "A second yearly stream of Halley's Comet dust.",
+        "Fast meteors radiating beside Orion's club, best after midnight.",
+        "A broad plateau — decent rates hold for several nights running."
+      ]
+    },
+    {
+      "name": "Leonids",
+      "peakMonth": 11,
+      "peakDay": 17,
+      "peakHourUtc": 6,
+      "startWindow": { "month": 11, "day": 6 },
+      "endWindow": { "month": 11, "day": 30 },
+      "zhr": 15,
+      "radiant": { "constellation": "Leo", "raDeg": 154.0, "decDeg": 22.0 },
+      "velocityKmS": 71,
+      "parentBody": "Comet 55P/Tempel-Tuttle",
+      "tips": [
+        "The fastest major shower — meteors cross the sky in under two seconds.",
+        "Quiet most years, but famous for historic storm outbursts.",
+        "The radiant rises late, so plan on viewing after midnight."
+      ]
+    },
+    {
+      "name": "Geminids",
+      "peakMonth": 12,
+      "peakDay": 14,
+      "peakHourUtc": 13,
+      "startWindow": { "month": 12, "day": 4 },
+      "endWindow": { "month": 12, "day": 20 },
+      "zhr": 150,
+      "radiant": { "constellation": "Gemini", "raDeg": 112.0, "decDeg": 33.0 },
+      "velocityKmS": 35,
+      "parentBody": "Asteroid 3200 Phaethon",
+      "tips": [
+        "The richest and most reliable display of the year.",
+        "Active all night — the radiant is already up by mid-evening.",
+        "Slower meteors often show yellow, green and blue tints."
+      ]
+    },
+    {
+      "name": "Ursids",
+      "peakMonth": 12,
+      "peakDay": 22,
+      "peakHourUtc": 9,
+      "startWindow": { "month": 12, "day": 17 },
+      "endWindow": { "month": 12, "day": 26 },
+      "zhr": 10,
+      "radiant": { "constellation": "Ursa Minor", "raDeg": 217.0, "decDeg": 76.0 },
+      "velocityKmS": 33,
+      "parentBody": "Comet 8P/Tuttle",
+      "tips": [
+        "A modest solstice-season display for dedicated watchers.",
+        "The circumpolar radiant keeps meteors visible all night long.",
+        "Rare outbursts have pushed rates near 50 per hour."
+      ]
+    }
+  ]
+}

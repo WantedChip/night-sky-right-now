@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   formatClock,
@@ -20,7 +23,17 @@ import {
   moonLitPath,
   buildTwilightSegments,
   readOverlayPreference,
-  writeOverlayPreference
+  writeOverlayPreference,
+  parseShowerCalendar,
+  showerOccurrence,
+  resolveShowerState,
+  translateZhr,
+  formatPeakCountdownWords,
+  composeShowerPlain,
+  composeShowerStrip,
+  eclipseEventLabel,
+  mergeSeasonEvents,
+  assembleCelestialEvents
 } from "../public/app.js";
 import {
   getObserver,
@@ -354,4 +367,264 @@ test("zodiacal constellation mapping follows ecliptic longitude bands", () => {
   const augustSun = getBodyPosition("Sun", SUMMER_NIGHT, BERLIN);
   assert.equal(getZodiacalConstellation(augustSun.rightAscension, augustSun.declination), "Leo");
   assert.throws(() => eclipticLongitudeOfDate(Number.NaN, 0), TypeError);
+});
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const SHOWER_CATALOG = JSON.parse(
+  fs.readFileSync(path.join(REPO_ROOT, "public", "data", "meteor-showers.json"), "utf8")
+);
+const CANONICAL_SHOWERS = [
+  "Quadrantids",
+  "Lyrids",
+  "Eta Aquariids",
+  "Perseids",
+  "Orionids",
+  "Leonids",
+  "Geminids",
+  "Ursids"
+];
+
+test("meteor-showers.json ships all eight canonical showers with valid geometry", () => {
+  const showers = parseShowerCalendar(SHOWER_CATALOG);
+  const names = showers.map((shower) => shower.name).sort();
+  assert.deepEqual(names, [...CANONICAL_SHOWERS].sort());
+  const byName = new Map(showers.map((shower) => [shower.name, shower]));
+  const perseids = byName.get("Perseids");
+  assert.equal(perseids.peakMonth, 8);
+  assert.equal(perseids.peakDay, 12);
+  assert.equal(perseids.zhr, 100);
+  assert.equal(perseids.radiant.constellation, "Perseus");
+  assert.equal(perseids.radiant.raDeg, 48);
+  assert.equal(perseids.radiant.decDeg, 58);
+  assert.ok(perseids.tips.length > 0, "Perseids carries plain-English tips");
+  const quadrantids = byName.get("Quadrantids");
+  assert.equal(quadrantids.startWindow.month, 12, "Quadrantid window starts in December");
+  assert.equal(quadrantids.endWindow.month, 1, "Quadrantid window resumes in January");
+  assert.equal(byName.get("Geminids").zhr, 150);
+  for (const shower of showers) {
+    assert.ok(shower.velocityKmS >= 11 && shower.velocityKmS <= 72,
+      `${shower.name} velocity within atmospheric-entry plausibility`);
+    assert.ok(shower.parentBody.length > 0);
+    assert.ok(shower.endWindow.day <= 31 && shower.startWindow.day <= 31);
+  }
+});
+
+test("parseShowerCalendar rejects malformed catalog entries at the root cause", () => {
+  const valid = SHOWER_CATALOG.showers[0];
+  assert.throws(() => parseShowerCalendar(null), TypeError);
+  assert.throws(() => parseShowerCalendar({ showers: [] }), TypeError);
+  assert.throws(() => parseShowerCalendar({ showers: [{ ...valid, zhr: -5 }] }), TypeError);
+  assert.throws(
+    () => parseShowerCalendar({ showers: [{ ...valid, radiant: { ...valid.radiant, decDeg: 91 } }] }),
+    TypeError
+  );
+  assert.throws(() => parseShowerCalendar({ showers: [{ ...valid, tips: "look up" }] }), TypeError);
+  assert.throws(() => parseShowerCalendar({ showers: [{ ...valid, startWindow: { month: 13, day: 1 } }] }), TypeError);
+  const missingField = { ...valid };
+  delete missingField.parentBody;
+  assert.throws(() => parseShowerCalendar({ showers: [missingField] }), /parentBody/);
+});
+
+test("showerOccurrence anchors UTC windows and wraps the Quadrantid year boundary", () => {
+  const quadrantids = SHOWER_CATALOG.showers.find((s) => s.name === "Quadrantids");
+  const occurrence = showerOccurrence(quadrantids, 2025);
+  assert.equal(occurrence.windowStartMs, Date.UTC(2025, 11, 28));
+  assert.equal(occurrence.windowEndExclusiveMs, Date.UTC(2026, 0, 13));
+  assert.equal(occurrence.peakMs, Date.UTC(2026, 0, 3, quadrantids.peakHourUtc));
+  const perseids = SHOWER_CATALOG.showers.find((s) => s.name === "Perseids");
+  const summerOccurrence = showerOccurrence(perseids, 2026);
+  assert.equal(summerOccurrence.windowEndExclusiveMs, Date.UTC(2026, 7, 25));
+  assert.equal(summerOccurrence.peakMs, Date.UTC(2026, 7, 12, perseids.peakHourUtc));
+});
+
+test("resolveShowerState flags pre-peak active showers and counts down to their peak", () => {
+  const showers = parseShowerCalendar(SHOWER_CATALOG);
+  const queryMs = Date.UTC(2026, 7, 10, 20, 0, 0);
+  const state = resolveShowerState(showers, queryMs);
+  assert.equal(state.featured.shower.name, "Perseids");
+  assert.equal(state.featuredActive, true, "Aug 10 lies inside the Perseid activity window");
+  assert.equal(state.featured.peakMs, Date.UTC(2026, 7, 12, 14));
+  assert.ok(state.featured.peakMs > queryMs);
+  assert.equal(state.fadingActive, null);
+});
+
+test("resolveShowerState picks the next chronological peak between shower seasons", () => {
+  const showers = parseShowerCalendar(SHOWER_CATALOG);
+  const septemberState = resolveShowerState(showers, Date.UTC(2026, 8, 15, 21, 0, 0));
+  assert.equal(septemberState.featured.shower.name, "Orionids");
+  assert.equal(septemberState.featuredActive, false);
+  assert.equal(septemberState.active, null);
+  assert.equal(septemberState.fadingActive, null);
+
+  const lateDecemberState = resolveShowerState(showers, Date.UTC(2026, 11, 22, 10, 0, 0));
+  assert.equal(lateDecemberState.active.shower.name, "Ursids", "Ursid window still open Dec 22");
+  assert.equal(lateDecemberState.featured.shower.name, "Quadrantids", "next peak is the following January");
+  assert.equal(lateDecemberState.featured.peakMs, Date.UTC(2027, 0, 3, 22));
+  assert.equal(lateDecemberState.fadingActive.shower.name, "Ursids");
+});
+
+test("resolveShowerState prefers the richest shower when windows overlap", () => {
+  const faint = {
+    name: "Faint Stream",
+    peakMonth: 8, peakDay: 12, peakHourUtc: 6,
+    startWindow: { month: 8, day: 9 }, endWindow: { month: 8, day: 15 },
+    zhr: 8,
+    radiant: { constellation: "Lynx", raDeg: 130, decDeg: 45 },
+    velocityKmS: 40, parentBody: "Comet X", tips: ["Wrap up warm."]
+  };
+  const rich = {
+    ...faint,
+    name: "Rich Stream",
+    peakHourUtc: 2,
+    zhr: 120,
+    radiant: { constellation: "Cygnus", raDeg: 310, decDeg: 40 },
+    parentBody: "Comet Y"
+  };
+  const state = resolveShowerState([faint, rich], Date.UTC(2027, 7, 11, 0, 0, 0));
+  assert.equal(state.active.shower.name, "Rich Stream", "highest ZHR wins overlapping windows");
+  assert.equal(state.featured.shower.name, "Rich Stream", "its later peak is also the next one");
+  assert.equal(state.featuredActive, true);
+});
+
+test("translateZhr speaks plain-language rates and intensity bands", () => {
+  assert.deepEqual(translateZhr(150), { phrase: "Up to 150 per hour", perHourLabel: "150/hr", intensityBand: "major display" });
+  assert.equal(translateZhr(80).intensityBand, "strong display");
+  assert.equal(translateZhr(18).intensityBand, "moderate display");
+  assert.equal(translateZhr(10).intensityBand, "modest display");
+  assert.equal(translateZhr(100).intensityBand, "major display");
+  assert.equal(translateZhr(50).intensityBand, "strong display");
+  assert.equal(translateZhr(15).intensityBand, "moderate display");
+  assert.throws(() => translateZhr(0), TypeError);
+  assert.throws(() => translateZhr(Number.NaN), TypeError);
+});
+
+test("formatPeakCountdownWords walks the human countdown ladder", () => {
+  assert.equal(formatPeakCountdownWords(4 * DAY_MS), "in 4 days");
+  assert.equal(formatPeakCountdownWords(30 * HOUR_MS), "tomorrow");
+  assert.equal(formatPeakCountdownWords(6 * HOUR_MS), "within hours");
+  assert.equal(formatPeakCountdownWords(0), "now");
+  assert.equal(formatPeakCountdownWords(-DAY_MS), "now");
+});
+
+test("composeShowerPlain layers fading status, countdown, rate and advice", () => {
+  const upcoming = composeShowerPlain({
+    name: "Orionids",
+    deltaMs: 59 * DAY_MS,
+    peakDateLabel: "21 Oct",
+    ratePhrase: "Up to 25 per hour"
+  });
+  assert.equal(
+    upcoming,
+    "Orionids peak in 59 days (21 Oct). Up to 25 per hour under dark skies."
+  );
+  const active = composeShowerPlain({
+    name: "Perseids",
+    deltaMs: 6 * HOUR_MS,
+    peakDateLabel: "12 Aug",
+    ratePhrase: "Up to 100 per hour",
+    featuredActive: true,
+    adviceText: "Look toward the north-east, halfway up the sky."
+  });
+  assert.equal(
+    active,
+    "Perseids are active now — peak within hours (12 Aug). Up to 100 per hour under dark skies. Look toward the north-east, halfway up the sky."
+  );
+  const fading = composeShowerPlain({
+    name: "Orionids",
+    deltaMs: 2 * DAY_MS + 3 * HOUR_MS,
+    peakDateLabel: "21 Oct",
+    ratePhrase: "Up to 25 per hour",
+    fadingName: "Perseids"
+  });
+  assert.match(fading, /^Perseids are still active, tapering off\. Orionids peak in 2 days \(21 Oct\)\./);
+});
+
+test("composeShowerStrip renders the monospace telemetry line with optional live pointing", () => {
+  const base = {
+    deltaMs: 4 * DAY_MS + 6 * HOUR_MS,
+    peakLabel: "12 Aug 16:47",
+    raHours: 48 / 15,
+    decDeg: 58
+  };
+  assert.equal(
+    composeShowerStrip(base),
+    `COUNTDOWN 04D 06H \u00B7 PEAK 12 Aug 16:47 \u00B7 RAD ${formatRAHours(48 / 15)} ${formatDeclination(58)}`
+  );
+  assert.match(
+    composeShowerStrip({ ...base, featuredActive: true, azimuth: 47.2, altitude: 21.4 }),
+    /ACTIVE NOW \u00B7 COUNTDOWN 04D 06H[\s\S]*AZ \+47\u00B0 ALT \+21\u00B0/
+  );
+  const below = composeShowerStrip({ ...base, azimuth: 200, altitude: -5 });
+  assert.ok(!below.includes("AZ"), "omits live pointing while the radiant is below the horizon");
+});
+
+test("eclipseEventLabel capitalizes engine kinds and rejects unknown inputs", () => {
+  assert.equal(eclipseEventLabel("total", "lunar"), "Total Lunar Eclipse");
+  assert.equal(eclipseEventLabel("annular", "solar"), "Annular Solar Eclipse");
+  assert.equal(eclipseEventLabel("partial", "lunar"), "Partial Lunar Eclipse");
+  assert.equal(eclipseEventLabel("penumbral", "lunar"), "Penumbral Lunar Eclipse");
+  assert.equal(eclipseEventLabel("meteor", "solar"), null);
+  assert.equal(eclipseEventLabel("total", "galactic"), null);
+});
+
+test("mergeSeasonEvents keeps this year's still-future turning points over next year's keys", () => {
+  const nowMs = Date.UTC(2026, 7, 23, 12, 0, 0);
+  const currentYear = {
+    marchEquinox: new Date(Date.UTC(2026, 2, 20)),
+    juneSolstice: new Date(Date.UTC(2026, 5, 21)),
+    septemberEquinox: new Date(Date.UTC(2026, 8, 23)),
+    decemberSolstice: new Date(Date.UTC(2026, 11, 21))
+  };
+  const nextYear = {
+    marchEquinox: new Date(Date.UTC(2027, 2, 20)),
+    juneSolstice: new Date(Date.UTC(2027, 5, 21)),
+    septemberEquinox: new Date(Date.UTC(2027, 8, 23)),
+    decemberSolstice: new Date(Date.UTC(2027, 11, 21))
+  };
+  const merged = mergeSeasonEvents(currentYear, nextYear, nowMs);
+  assert.equal(merged.septemberEquinox.getTime(), Date.UTC(2026, 8, 23),
+    "upcoming September equinox must not be clobbered by next year's entry");
+  assert.equal(merged.decemberSolstice.getTime(), Date.UTC(2026, 11, 21),
+    "upcoming December solstice must survive the merge");
+  assert.equal(merged.marchEquinox.getTime(), Date.UTC(2027, 2, 20),
+    "past March equinox rolls forward to next year's occurrence");
+  assert.equal(merged.juneSolstice.getTime(), Date.UTC(2027, 5, 21));
+  assert.throws(() => mergeSeasonEvents(currentYear, nextYear, Number.NaN), TypeError);
+});
+
+test("assembleCelestialEvents merges, filters, sorts and caps the events list", () => {
+  const nowMs = Date.UTC(2026, 7, 23, 12, 0, 0);
+  const pieces = {
+    seasons: {
+      marchEquinox: new Date(Date.UTC(2027, 2, 20)),
+      juneSolstice: new Date(Date.UTC(2026, 5, 21)),
+      septemberEquinox: new Date(Date.UTC(2026, 8, 22)),
+      decemberSolstice: new Date(Date.UTC(2026, 11, 21))
+    },
+    solarEclipse: { kind: "annular", peak: new Date(Date.UTC(2027, 1, 6)) },
+    lunarEclipse: { kind: "partial", peak: new Date(Date.UTC(2026, 7, 28)) },
+    oppositions: [
+      { body: "Saturn", time: new Date(Date.UTC(2026, 9, 4)) },
+      { body: "Mars", time: new Date(Date.UTC(2026, 6, 1)) },
+      { body: "Jupiter", time: new Date(Date.UTC(2027, 1, 11)) }
+    ]
+  };
+  const items = assembleCelestialEvents(pieces, nowMs);
+  assert.deepEqual(items.map((item) => item.label), [
+    "Partial Lunar Eclipse",
+    "September Equinox",
+    "Saturn Opposition",
+    "December Solstice",
+    "Annular Solar Eclipse"
+  ]);
+  assert.ok(!items.some((item) => item.label === "June Solstice"), "past events filtered");
+  assert.ok(!items.some((item) => item.label === "Mars Opposition"), "past oppositions filtered");
+  assert.ok(!items.some((item) => item.label === "March Equinox" || item.label === "Jupiter Opposition"),
+    "list is capped at five nearest events");
+  for (const item of items) {
+    assert.equal(item.countdownMs, item.time.getTime() - nowMs);
+    assert.ok(item.countdownMs > 0);
+  }
+  const emptyItems = assembleCelestialEvents({}, nowMs);
+  assert.deepEqual(emptyItems, []);
 });
