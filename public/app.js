@@ -17,6 +17,8 @@ import {
   getUpcomingOppositions
 } from "./lib/events.js";
 import { loadStoredLocation } from "./lib/location.js";
+import { createTleCache } from "./lib/tle-cache.js";
+import { createIssTracker } from "./lib/satellites.js";
 
 const REFRESH_INTERVAL_MS = 30000;
 const MINUTE_MS = 60000;
@@ -1269,6 +1271,37 @@ function announceToRegion(doc, win, message) {
   }, 30);
 }
 
+function loadIssSeedCatalog() {
+  return fetch(new URL("./data/fallback-tle.json", import.meta.url)).then((response) => {
+    if (!response.ok) throw new Error(`Seed catalog HTTP ${response.status}`);
+    return response.json();
+  });
+}
+
+function bootstrapIssTracker(doc) {
+  if (!doc.getElementById("iss-world-map")) return null;
+  const win = doc.defaultView;
+  let cachePromise = null;
+  const ensureCache = () => {
+    if (!cachePromise) {
+      cachePromise = loadIssSeedCatalog()
+        .catch(() => null)
+        .then((seedCatalog) => createTleCache({ seedCatalog }));
+    }
+    return cachePromise;
+  };
+  const fetchImpl =
+    typeof win.fetch === "function"
+      ? win.fetch.bind(win)
+      : typeof fetch === "function"
+        ? fetch.bind(globalThis)
+        : null;
+  return createIssTracker(doc, {
+    getTle: async (satId) => (await ensureCache()).getTle(satId),
+    fetchImpl
+  });
+}
+
 export function initApp(doc = document) {
   const win = doc.defaultView;
   if (!win) return null;
@@ -1288,6 +1321,7 @@ export function initApp(doc = document) {
       })
     : null;
   sky = doc.getElementById("sky-canvas") ? initSkyView(doc, { getTime, isFrozen }) : null;
+  const issTracker = bootstrapIssTracker(doc);
   timeControl = createTimeControl(doc, {
     onAnnounce: (message) => announceToRegion(doc, win, message)
   });
@@ -1331,7 +1365,7 @@ export function initApp(doc = document) {
     });
   }
 
-  return { dashboard, sky, timeControl };
+  return { dashboard, sky, timeControl, issTracker };
 }
 
 if (

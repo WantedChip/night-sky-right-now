@@ -189,13 +189,24 @@
             <span class="hud-tag"><span class="live-dot" aria-hidden="true"></span>[ ISS Live ]</span>
           </header>
           <div class="card-body">
+            <div class="iss-map-frame">
+              <canvas id="iss-world-map" width="720" height="360" role="img" aria-label="Mini world map on an equirectangular projection showing the International Space Station's current sub-satellite position and recent ground track.">
+                <p>Your browser does not support the HTML5 canvas. Live coordinates are listed below.</p>
+              </canvas>
+              <span class="iss-beacon" id="iss-beacon" hidden aria-hidden="true"></span>
+              <span class="hud-tag iss-source-tag" id="iss-source-tag">[ Standby ]</span>
+            </div>
             <p class="plain-line" id="iss-plain">Waiting for orbital elements to compute the station's position.</p>
             <dl class="kv-list">
+              <dt>Latitude</dt><dd class="telemetry" id="iss-latitude">—</dd>
+              <dt>Longitude</dt><dd class="telemetry" id="iss-longitude">—</dd>
+              <dt>Altitude</dt><dd class="telemetry" id="iss-altitude">—</dd>
+              <dt>Speed</dt><dd class="telemetry" id="iss-speed">—</dd>
               <dt>Next pass</dt><dd class="telemetry" id="iss-next-pass">—</dd>
               <dt>Max altitude</dt><dd class="telemetry" id="iss-max-alt">—</dd>
               <dt>Duration</dt><dd class="telemetry" id="iss-duration">—</dd>
             </dl>
-            <p class="telemetry-normal telemetry-strip" id="iss-strip">LAT — · LON — · ALT — KM</p>
+            <p class="telemetry-normal telemetry-strip" id="iss-strip">LAT — · LON — · ALT — KM · SPD —</p>
           </div>
         </article>
 
