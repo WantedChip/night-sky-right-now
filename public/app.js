@@ -1530,6 +1530,73 @@ export function initOfflineBanner(doc = document, win = doc ? doc.defaultView : 
   };
 }
 
+export const CLEAR_DATA_BUTTON_ID = "clear-data-btn";
+
+export function clearAllSavedData(storage, win) {
+  try {
+    if (storage && typeof storage.clear === "function") {
+      storage.clear();
+    } else if (storage && typeof storage.removeItem === "function") {
+      const keys = [
+        "nightsky_coords",
+        "nightsky_settings",
+        "nightsky_scotopic",
+        "nightsky_weather_data",
+        "nightsky_aurora_data",
+        "nightsky_tle_25544",
+        "nightsky_tle_48274",
+        "nightsky_tle_starlink",
+        "nightsky_tle_iss"
+      ];
+      for (const k of keys) {
+        try {
+          storage.removeItem(k);
+        } catch {
+        }
+      }
+    }
+  } catch {
+  }
+  if (win && win.caches && typeof win.caches.keys === "function") {
+    try {
+      win.caches.keys().then((names) => {
+        for (const name of names) {
+          if (typeof name === "string" && name.includes("runtime")) {
+            win.caches.delete(name).catch(() => {});
+          }
+        }
+      }).catch(() => {});
+    } catch {
+    }
+  }
+  if (win && win.location && typeof win.location.reload === "function") {
+    try {
+      win.location.reload();
+    } catch {
+    }
+  }
+}
+
+export function initClearDataButton(doc = document, win = doc ? doc.defaultView : null, options = {}) {
+  if (!doc) return null;
+  const button = doc.getElementById(CLEAR_DATA_BUTTON_ID);
+  if (!button) return null;
+  const storage = options.storage !== undefined ? options.storage : (win ? win.localStorage : null);
+  const handleClear = () => {
+    if (typeof options.onClear === "function") {
+      options.onClear();
+      return;
+    }
+    clearAllSavedData(storage, win);
+  };
+  button.addEventListener("click", handleClear);
+  return {
+    dispose() {
+      button.removeEventListener("click", handleClear);
+    }
+  };
+}
+
 export function initScotopicToggle(doc = document, win = doc ? doc.defaultView : null, options = {}) {
   if (!doc || !win || !doc.body) return null;
   const button = doc.getElementById("scotopic-toggle");
@@ -1744,6 +1811,7 @@ export function initApp(doc = document) {
   const serviceWorker = registerServiceWorker(win);
   const errorBoundary = initGlobalErrorBoundary(win);
   const scotopic = initScotopicToggle(doc, win);
+  const clearData = initClearDataButton(doc, win, options);
 
   function destroy() {
     if (typeof win.clearInterval === "function") win.clearInterval(passRiseIntervalId);
@@ -1764,9 +1832,11 @@ export function initApp(doc = document) {
     if (offlineBanner && typeof offlineBanner.dispose === "function") offlineBanner.dispose();
     if (errorBoundary && typeof errorBoundary.dispose === "function") errorBoundary.dispose();
     if (scotopic && typeof scotopic.dispose === "function") scotopic.dispose();
+    if (clearData && typeof clearData.dispose === "function") clearData.dispose();
   }
 
   const app = { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet, spaceWeather, skyClarity, stargazeScore, orientation, offlineBanner, serviceWorker, errorBoundary, scotopic };
+  app.clearData = clearData;
   app.destroy = destroy;
   return app;
 }

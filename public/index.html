@@ -375,20 +375,24 @@
     <div class="container app-footer-inner">
       <p class="footer-credits">
         <span>Data:</span>
-        <a href="https://www.swpc.noaa.gov/" rel="noopener external">NOAA SWPC</a>
+        <a href="https://www.swpc.noaa.gov/" rel="noopener external" target="_blank">NOAA SWPC</a>
         <span aria-hidden="true">·</span>
-        <a href="https://celestrak.org/" rel="noopener external">CelesTrak</a>
+        <a href="https://celestrak.org/" rel="noopener external" target="_blank">CelesTrak</a>
         <span aria-hidden="true">·</span>
-        <a href="https://open-meteo.com/" rel="noopener external">Open-Meteo</a>
+        <a href="https://open-meteo.com/" rel="noopener external" target="_blank">Open-Meteo</a>
         <span aria-hidden="true">·</span>
-        <a href="http://open-notify.org/" rel="noopener external">Open Notify</a>
+        <a href="http://open-notify.org/" rel="noopener external" target="_blank">Open Notify</a>
         <span aria-hidden="true">·</span>
         <span>Yale Bright Star Catalog</span>
       </p>
-      <p class="footer-links">
-        <a href="/privacy.html">Privacy Policy</a>
-        <a href="/terms.html">Terms of Use</a>
-      </p>
+      <div class="footer-actions-group">
+        <p class="footer-links">
+          <a href="./privacy.html">Privacy Policy</a>
+          <span aria-hidden="true">·</span>
+          <a href="./terms.html">Terms of Service</a>
+        </p>
+        <button type="button" id="clear-data-btn" class="btn btn-sm footer-clear-btn" title="Clear all locally stored coordinates, weather cache, and UI preferences">[ 🗑️ Clear Saved Data ]</button>
+      </div>
     </div>
   </footer>
 

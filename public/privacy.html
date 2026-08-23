@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Privacy Policy and Data Transparency for Night Sky Right Now — client-side architecture, zero server tracking, local storage inventory, and third-party API disclosures.">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#080A10">
+  <title>Privacy Policy &amp; Data Transparency — Night Sky Right Now</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png">
+  <link rel="apple-touch-icon" sizes="512x512" href="./icon-512.png">
+  <link rel="preload" as="font" type="font/woff2" href="./fonts/cabinet-grotesk-700.woff2" crossorigin>
+  <link rel="preload" as="font" type="font/woff2" href="./fonts/general-sans-400.woff2" crossorigin>
+  <link rel="preload" as="font" type="font/woff2" href="./fonts/jetbrains-mono-variable.woff2" crossorigin>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to privacy policy content</a>
+
+  <header class="app-header">
+    <div class="container app-header-inner">
+      <h1 class="brand-heading">
+        <a class="brand" href="./index.html">
+          <svg class="icon brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="M12 3v3M12 18v3M3 12h3M18 12h3"></path>
+            <path d="M12 7l3 8-3-2.4L9 15z"></path>
+          </svg>
+          <span class="brand-name">Night Sky <span class="brand-sub">Right Now</span></span>
+        </a>
+      </h1>
+      <div class="header-actions">
+        <a href="./index.html" class="btn">[ ← Back to Sky Chart ]</a>
+        <button type="button" id="scotopic-toggle" class="btn" aria-pressed="false">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12Z"></path>
+            <circle cx="12" cy="12" r="3"></circle>
+          </svg>
+          [ 👁️ Red Vision ]
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container legal-layout">
+    <header class="legal-title-section">
+      <h1 class="legal-title">Privacy Policy &amp; Data Transparency</h1>
+      <div class="legal-meta">
+        <span class="hud-tag">[ PRIVACY BY DESIGN ]</span>
+        <span aria-hidden="true">·</span>
+        <span>Effective Date: August 23, 2026</span>
+        <span aria-hidden="true">·</span>
+        <span>Version 1.0.0</span>
+      </div>
+    </header>
+
+    <div class="legal-notice legal-notice--info" role="region" aria-label="Privacy Summary">
+      <p class="legal-notice-title">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+        </svg>
+        Zero Tracking · Pure Client-Side Architecture
+      </p>
+      <p>Night Sky Right Now is an open-source astronomical instrument engineered with strict <strong>Privacy-by-Design</strong> principles. We operate zero backend user databases, maintain zero user accounts, set zero advertising cookies, and run zero cross-site analytics. All celestial calculations occur directly within your web browser.</p>
+    </div>
+
+    <article class="legal-content">
+      <section id="controller-identity" aria-labelledby="heading-controller">
+        <h2 id="heading-controller">1. Data Controller &amp; Maintainer Identity</h2>
+        <p><strong>Night Sky Right Now</strong> is an open-source astronomical observing companion created and maintained by WantedChip. For questions, suggestions, or formal data protection inquiries regarding this privacy framework, you may contact the maintainer through the project repository or via email:</p>
+        <ul>
+          <li><strong>Project Maintainer:</strong> WantedChip</li>
+          <li><strong>Data Inquiries Email:</strong> <a href="mailto:privacy@nightsky.app">privacy@nightsky.app</a></li>
+          <li><strong>Source Code &amp; Issue Tracker:</strong> Open Source GitHub Repository</li>
+        </ul>
+      </section>
+
+      <section id="architecture" aria-labelledby="heading-architecture">
+        <h2 id="heading-architecture">2. Pure Client-Side Architecture (Zero Server Storage)</h2>
+        <p>Traditional web applications transmit user telemetry to remote application servers for computation and persistence. Night Sky Right Now fundamentally departs from this model:</p>
+        <ul>
+          <li><strong>No Backend Databases:</strong> There is no central server, database, or cloud registry storing your observing sessions, celestial queries, or geographical locations.</li>
+          <li><strong>No User Accounts:</strong> You do not need to register, log in, or provide an email address, name, or password to use any feature of this application.</li>
+          <li><strong>Local In-Memory Ephemeris:</strong> Astronomical calculations (solar and lunar ephemerides, twilight thresholds, planetary coordinates, star catalog filtering, and SGP4 orbital propagation of spacecraft) are computed 100% locally on your device using native JavaScript and self-hosted mathematical libraries (<code>astronomy-engine.js</code> and <code>satellite.js</code>).</li>
+          <li><strong>Static Edge Delivery:</strong> The application assets (HTML, CSS, JavaScript, JSON star catalogs, and local font files) are served statically via Cloudflare Workers Static Assets. The edge network merely delivers static files to your browser.</li>
+        </ul>
+      </section>
+
+      <section id="local-storage" aria-labelledby="heading-local-storage">
+        <h2 id="heading-local-storage">3. Browser Local Storage Inventory</h2>
+        <p>To provide offline resilience, retain your chosen observing site across sessions, and remember your dark-adapted visual preferences, Night Sky Right Now utilizes the standard HTML5 <code>window.localStorage</code> API. In accordance with Article 5(3) of the EU ePrivacy Directive and EDPB Guidelines 2/2023, storing these values is <em>strictly necessary</em> to deliver the personalized astronomical view you explicitly request.</p>
+        <p>Below is the complete, exhaustive inventory of every key stored on your device:</p>
+
+        <div class="legal-table-container">
+          <table class="legal-table" aria-label="Local Storage Keys and Retention Inventory">
+            <thead>
+              <tr>
+                <th scope="col">Storage Key</th>
+                <th scope="col">Data Stored</th>
+                <th scope="col">Purpose &amp; Necessity</th>
+                <th scope="col">Retention / TTL</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>nightsky_coords</code></td>
+                <td>Latitude, longitude, location name, and manual entry flag</td>
+                <td>Calculates horizon altitude, azimuth, twilight times, and local star positions without repeatedly prompting for GPS access.</td>
+                <td>Persists locally until updated or cleared.</td>
+              </tr>
+              <tr>
+                <td><code>nightsky_settings</code></td>
+                <td>UI state preferences (e.g. constellation asterism lines enabled)</td>
+                <td>Remembers your visual HUD configuration across page reloads.</td>
+                <td>Persists locally until updated or cleared.</td>
+              </tr>
+              <tr>
+                <td><code>nightsky_scotopic</code></td>
+                <td>Dark-adaptation state (<code>"true"</code> or <code>"false"</code>)</td>
+                <td>Maintains the instant 640nm Red Vision theme to protect your eye dark adaptation at outdoor observing sites.</td>
+                <td>Persists locally until updated or cleared.</td>
+              </tr>
+              <tr>
+                <td><code>nightsky_weather_data</code></td>
+                <td>Cached hourly cloud cover, humidity, and transparency forecast</td>
+                <td>Provides atmospheric clarity readouts and enables offline operation when out in remote dark-sky fields.</td>
+                <td>Cached with timestamp; overwritten on refresh or cleared.</td>
+              </tr>
+              <tr>
+                <td><code>nightsky_aurora_data</code></td>
+                <td>Cached planetary Kp-index and space weather telemetry</td>
+                <td>Displays geomagnetic storm alerts and aurora visibility probabilities while minimizing network requests.</td>
+                <td>15-minute TTL cache; overwritten on refresh or cleared.</td>
+              </tr>
+              <tr>
+                <td><code>nightsky_tle_*</code><br><small>(e.g. <code>nightsky_tle_25544</code>)</small></td>
+                <td>NORAD Two-Line Element (TLE) satellite orbital parameters</td>
+                <td>Enables real-time SGP4 orbital propagation for the ISS, Tiangong, and Starlink fleet without overloading upstream non-profit servers.</td>
+                <td>Strict 6-hour TTL cache; evicted and refetched automatically.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="outbound-apis" aria-labelledby="heading-outbound-apis">
+        <h2 id="heading-outbound-apis">4. Outbound Third-Party API Disclosures</h2>
+        <p>To display real-time weather forecasts, geomagnetic solar activity, and orbital elements for satellites, your web browser initiates direct client-side HTTPS GET requests to third-party public scientific endpoints. We do not proxy or intercept these requests. The providers receive only the technical parameters necessary to return the requested scientific data:</p>
+
+        <div class="legal-table-container">
+          <table class="legal-table" aria-label="Third-Party Outbound API Endpoints">
+            <thead>
+              <tr>
+                <th scope="col">Service / Provider</th>
+                <th scope="col">Endpoints &amp; Data Sent</th>
+                <th scope="col">Purpose &amp; Legal Terms</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Open-Meteo GmbH</strong></td>
+                <td><code>api.open-meteo.com</code><br><code>geocoding-api.open-meteo.com</code><br><small>Sends: Latitude, Longitude, or Search Term</small></td>
+                <td>Provides hourly cloud cover layer breakdowns (low, mid, high), atmospheric visibility, relative humidity, and city geocoding. Governed by <a href="https://open-meteo.com/en/terms" target="_blank" rel="noopener">Open-Meteo Terms &amp; CC BY 4.0</a>. No user profiling or tracking.</td>
+              </tr>
+              <tr>
+                <td><strong>NOAA SWPC</strong><br><small>(Space Weather Prediction Center)</small></td>
+                <td><code>services.swpc.noaa.gov</code><br><small>Sends: Standard unauthenticated HTTP GET</small></td>
+                <td>Fetches 1-minute planetary geomagnetic Kp-index readings and aurora forecast models. U.S. Government Public Domain (17 U.S.C. § 105).</td>
+              </tr>
+              <tr>
+                <td><strong>CelesTrak</strong><br><small>(Dr. T.S. Kelso)</small></td>
+                <td><code>celestrak.org</code><br><small>Sends: Satellite catalog number query</small></td>
+                <td>Retrieves orbital Two-Line Element (TLE) ephemeris for spacecraft tracking. Non-profit public service. Client enforces strict 6-hour caching to protect scientific infrastructure.</td>
+              </tr>
+              <tr>
+                <td><strong>Open Notify / WhereTheISS</strong></td>
+                <td><code>open-notify.org</code><br><code>api.wheretheiss.at</code><br><small>Sends: Standard unauthenticated HTTP GET</small></td>
+                <td>Provides fallback real-time orbital coordinates for the International Space Station (ISS). Open source scientific telemetry (GPLv3).</td>
+              </tr>
+              <tr>
+                <td><strong>Cloudflare, Inc.</strong></td>
+                <td><code>cloudflare.com</code><br><small>Sends: Standard TCP/IP HTTP request</small></td>
+                <td>Edge network asset delivery, Anycast routing, DDoS mitigation, and HTTPS termination. Governed by Cloudflare Customer DPA and certified under the EU-U.S. Data Privacy Framework (DPF).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="self-hosted-fonts" aria-labelledby="heading-self-hosted-fonts">
+        <h2 id="heading-self-hosted-fonts">5. 100% Self-Hosted Web Assets (LG München I Compliance)</h2>
+        <p>In accordance with the landmark ruling of the Regional Court of Munich (<em>LG München I, Urteil vom 20.01.2022, Az. 3 O 17493/20</em>), dynamically loading web fonts or static libraries from third-party Content Delivery Networks (such as Google Fonts, unpkg, or Fontshare CDNs) exposes visitor IP addresses to external servers without explicit consent.</p>
+        <p>Night Sky Right Now is <strong>100% self-hosted</strong>:</p>
+        <ul>
+          <li>All font files (<em>Cabinet Grotesk</em>, <em>General Sans</em>, and <em>JetBrains Mono</em>) are served locally from <code>/fonts/*.woff2</code> on the application's own origin.</li>
+          <li>All astronomical libraries (<code>astronomy-engine.js</code> and <code>satellite.js</code>) and star catalogs (<code>stars.json</code>, <code>constellations.json</code>, <code>meteor-showers.json</code>) are stored locally in the application package.</li>
+          <li>Your IP address is never leaked to Google, Fontshare, or external asset CDNs when browsing this application.</li>
+        </ul>
+      </section>
+
+      <section id="legal-bases" aria-labelledby="heading-legal-bases">
+        <h2 id="heading-legal-bases">6. Legal Bases Under GDPR &amp; ePrivacy Frameworks</h2>
+        <p>Under Regulation (EU) 2016/679 (EU GDPR) and the UK Data Protection Act 2018 (UK GDPR), our processing operations rely on the following lawful bases:</p>
+        <ul>
+          <li><strong>Art. 6(1)(a) GDPR (Consent):</strong> Optional browser permissions for HTML5 Geolocation (<code>navigator.geolocation</code>) and device orientation sensors (<code>DeviceOrientationEvent</code>). You may refuse or revoke these permissions at any time through your browser settings; the app continues to function seamlessly with manual city search and drag navigation.</li>
+          <li><strong>Art. 6(1)(b) GDPR (Performance of Requested Service):</strong> Ephemeral client-initiated outbound requests to Open-Meteo, NOAA SWPC, and CelesTrak to fetch the scientific data necessary to present your customized sky dashboard.</li>
+          <li><strong>Art. 6(1)(f) GDPR (Legitimate Interests):</strong> Transient IP routing performed by Cloudflare for network security, DDoS prevention, and static asset delivery.</li>
+          <li><strong>ePrivacy Directive Art. 5(3) / PECR Reg 6 Exemption:</strong> Local storage of observing coordinates and visual settings is strictly necessary for the technical operation of the service requested by the user. Because zero tracking cookies or marketing pixels are used, <strong>no intrusive cookie consent banner is legally required</strong>.</li>
+        </ul>
+      </section>
+
+      <section id="rights" aria-labelledby="heading-rights">
+        <h2 id="heading-rights">7. Data Subject Rights &amp; Self-Service Erasure</h2>
+        <p>Under GDPR (Articles 15–22), UK GDPR, and CCPA/CPRA (Cal. Civ. Code § 1798.100 et seq.), you have comprehensive rights regarding your data. In our client-side architecture, these rights are 100% self-service:</p>
+        <ul>
+          <li><strong>Right to Erasure (GDPR Art. 17, CCPA § 1798.105):</strong> You can wipe all locally stored coordinates, preferences, and cached forecasts instantly by clicking the <strong>[ 🗑️ Clear Saved Data ]</strong> button in the footer of any page, or through your browser's "Clear Site Data" settings.</li>
+          <li><strong>Right of Access (GDPR Art. 15, CCPA § 1798.110):</strong> You can inspect all data stored by this application at any time directly in your browser's Developer Tools (<code>F12 → Storage → Local Storage</code>).</li>
+          <li><strong>Right to Opt-Out of Sale / Sharing (CCPA § 1798.120):</strong> We never sell, rent, monetize, or share personal information with data brokers or commercial advertisers.</li>
+        </ul>
+      </section>
+
+      <section id="children" aria-labelledby="heading-children">
+        <h2 id="heading-children">8. Children's Privacy</h2>
+        <p>Night Sky Right Now is an educational, non-commercial scientific resource accessible to learners of all ages. We do not knowingly collect, store, or process personal data from children under the age of 13 (or under 16 in the European Union), in full compliance with COPPA and GDPR Article 8.</p>
+      </section>
+
+      <section id="updates" aria-labelledby="heading-updates">
+        <h2 id="heading-updates">9. Policy Updates &amp; Changelog</h2>
+        <p>We may update this Privacy Policy periodically to reflect new astronomical features, updated upstream data sources, or regulatory adjustments. Any revisions will be documented with an updated version number and effective date on this page.</p>
+      </section>
+    </article>
+  </main>
+
+  <footer class="app-footer">
+    <div class="container app-footer-inner">
+      <p class="footer-credits">
+        <span>Data:</span>
+        <a href="https://www.swpc.noaa.gov/" rel="noopener external" target="_blank">NOAA SWPC</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://celestrak.org/" rel="noopener external" target="_blank">CelesTrak</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://open-meteo.com/" rel="noopener external" target="_blank">Open-Meteo</a>
+        <span aria-hidden="true">·</span>
+        <a href="http://open-notify.org/" rel="noopener external" target="_blank">Open Notify</a>
+        <span aria-hidden="true">·</span>
+        <span>Yale Bright Star Catalog</span>
+      </p>
+      <div class="footer-actions-group">
+        <p class="footer-links">
+          <a href="./privacy.html" aria-current="page">Privacy Policy</a>
+          <span aria-hidden="true">·</span>
+          <a href="./terms.html">Terms of Service</a>
+        </p>
+        <button type="button" id="clear-data-btn" class="btn btn-sm footer-clear-btn" title="Clear all locally stored coordinates, weather cache, and UI preferences">[ 🗑️ Clear Saved Data ]</button>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module">
+    import { initScotopicToggle, initClearDataButton } from "./app.js";
+    if (typeof document !== "undefined") {
+      initScotopicToggle(document, window);
+      initClearDataButton(document, window);
+    }
+  </script>
+</body>
+</html>
