@@ -23,6 +23,7 @@ import {
   createIssPassPlanner,
   createSatelliteFleet
 } from "./lib/satellites.js";
+import { createAuroraFeed, createSpaceWeatherCard } from "./lib/aurora.js";
 
 const REFRESH_INTERVAL_MS = 30000;
 const MINUTE_MS = 60000;
@@ -1317,6 +1318,12 @@ function bootstrapSatelliteFleet(doc, onTrajectoryToggle) {
   });
 }
 
+function bootstrapSpaceWeather(doc) {
+  if (!doc.getElementById("card-space-weather")) return null;
+  const feed = createAuroraFeed({ fetchImpl: boundFetch(doc.defaultView) });
+  return createSpaceWeatherCard({ doc, feed, getTime });
+}
+
 export function initApp(doc = document) {
   const win = doc.defaultView;
   if (!win) return null;
@@ -1354,6 +1361,7 @@ export function initApp(doc = document) {
       });
     }
   }
+  const spaceWeather = bootstrapSpaceWeather(doc);
   timeControl = createTimeControl(doc, {
     onAnnounce: (message) => announceToRegion(doc, win, message)
   });
@@ -1397,7 +1405,7 @@ export function initApp(doc = document) {
     });
   }
 
-  return { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet };
+  return { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet, spaceWeather };
 }
 
 if (
