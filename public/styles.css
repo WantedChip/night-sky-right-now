@@ -785,6 +785,58 @@ h3 {
   font-variant-numeric: tabular-nums;
 }
 
+.score-hero-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.score-denominator {
+  font-size: 0.4em;
+  font-weight: 700;
+  letter-spacing: 0;
+  color: var(--color-text-muted);
+}
+
+.score-verdict {
+  white-space: nowrap;
+}
+
+.score-meter {
+  height: 8px;
+  margin-top: var(--space-2);
+  overflow: hidden;
+  background-color: var(--color-bg-void);
+  border: var(--hairline) solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.score-meter-fill {
+  display: block;
+  width: 0%;
+  height: 100%;
+  background-color: var(--color-celestial-gold);
+  transition: width var(--motion-base) var(--motion-ease-out);
+}
+
+.score-meter-fill.is-excellent {
+  background-color: var(--color-aurora-green);
+}
+
+.score-meter-fill.is-good {
+  background-color: var(--color-orbit-cyan);
+}
+
+.score-meter-fill.is-fair {
+  background-color: var(--color-celestial-amber);
+}
+
+.score-meter-fill.is-poor {
+  background-color: var(--color-alert-red);
+}
+
 .plain-line {
   margin-top: var(--space-2);
   color: var(--color-text-secondary);
@@ -1611,6 +1663,36 @@ main > .empty-note {
   font-size: 0.6875rem;
   text-align: right;
   color: var(--color-text-secondary);
+}
+
+.pass-badge.is-excellent {
+  color: var(--color-aurora-green);
+  border-color: color-mix(in srgb, var(--color-aurora-green) 45%, var(--color-border-subtle));
+  background-color: color-mix(in srgb, var(--color-aurora-green) 12%, var(--color-surface-active));
+}
+
+.pass-badge.is-ideal {
+  color: var(--color-aurora-green);
+  border-color: color-mix(in srgb, var(--color-aurora-green) 45%, var(--color-border-subtle));
+  background-color: color-mix(in srgb, var(--color-aurora-green) 12%, var(--color-surface-active));
+}
+
+.pass-badge.is-partial {
+  color: var(--color-celestial-gold);
+  border-color: color-mix(in srgb, var(--color-celestial-gold) 45%, var(--color-border-subtle));
+  background-color: color-mix(in srgb, var(--color-celestial-gold) 12%, var(--color-surface-active));
+}
+
+.pass-badge.is-obscured {
+  color: var(--color-alert-red);
+  border-color: color-mix(in srgb, var(--color-alert-red) 45%, var(--color-border-subtle));
+  background-color: color-mix(in srgb, var(--color-alert-red) 12%, var(--color-surface-active));
+}
+
+.pass-badge.is-unknown {
+  color: var(--color-text-muted);
+  border-color: var(--color-border-default);
+  background-color: var(--color-surface-active);
 }
 
 

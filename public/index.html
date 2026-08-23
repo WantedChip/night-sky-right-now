@@ -122,7 +122,13 @@
             <span class="hud-tag">[ Tonight ]</span>
           </header>
           <div class="card-body">
-            <p class="score-hero" aria-live="off">—<span class="sr-only"> score pending location setup</span></p>
+            <div class="score-hero-row">
+              <p class="score-hero" aria-live="off"><span id="score-hero-value">—</span><span class="score-denominator" aria-hidden="true">/ 100</span></p>
+              <span class="hud-tag pass-badge score-verdict" id="score-verdict" hidden></span>
+            </div>
+            <div class="score-meter" id="score-meter" role="img" aria-label="Stargaze score meter appears once your location is set.">
+              <span class="score-meter-fill" id="score-meter-fill"></span>
+            </div>
             <p class="plain-line" id="score-plain">Set your location to compute tonight's viewing conditions.</p>
             <p class="telemetry-normal telemetry-strip" id="score-strip">MOON — · TWILIGHT — · CLOUDS —</p>
           </div>
@@ -216,6 +222,7 @@
             <p class="telemetry-normal telemetry-strip" id="iss-pass-strip">RISE — · PEAK — · SET — · MAG —</p>
             <div class="pass-footer">
               <span class="hud-tag pass-badge" id="iss-pass-badge" hidden></span>
+              <span class="hud-tag pass-badge" id="iss-cloud-badge" hidden></span>
               <button type="button" class="pass-toggle" id="iss-show-pass" aria-pressed="false" disabled>Show Pass on Sky Chart</button>
             </div>
           </div>
@@ -230,6 +237,7 @@
             <div class="aurora-hero">
               <p class="telemetry-hero" id="kp-value">Kp —</p>
               <span class="hud-tag pass-badge" id="kp-badge" hidden></span>
+              <span class="hud-tag pass-badge" id="aurora-cloud-badge" hidden></span>
             </div>
             <p class="plain-line" id="kp-plain">Geomagnetic activity data streams in from NOAA when online.</p>
             <dl class="kv-list">

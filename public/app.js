@@ -25,6 +25,7 @@ import {
 } from "./lib/satellites.js";
 import { createAuroraFeed, createSpaceWeatherCard } from "./lib/aurora.js";
 import { createSkyClarityFeed, createSkyClarityCard } from "./lib/skyclarity.js";
+import { createStargazeScoreCard } from "./lib/stargazescore.js";
 
 const REFRESH_INTERVAL_MS = 30000;
 const MINUTE_MS = 60000;
@@ -1309,26 +1310,27 @@ function bootstrapIssTracker(doc) {
   });
 }
 
-function bootstrapSatelliteFleet(doc, onTrajectoryToggle, getTime) {
+function bootstrapSatelliteFleet(doc, onTrajectoryToggle, getTime, onSelectionChange) {
   if (!doc.getElementById("fleet-selector") || !doc.getElementById("iss-world-map")) return null;
   return createSatelliteFleet(doc, {
     getTle: async (satId) => (await ensureTleCache()).getTle(satId),
     fetchImpl: boundFetch(doc.defaultView),
     getTime,
-    onTrajectoryToggle
+    onTrajectoryToggle,
+    onSelectionChange
   });
 }
 
 function bootstrapSpaceWeather(doc, getTime) {
   if (!doc.getElementById("card-space-weather")) return null;
   const feed = createAuroraFeed({ fetchImpl: boundFetch(doc.defaultView) });
-  return createSpaceWeatherCard({ doc, feed, getTime });
+  return { card: createSpaceWeatherCard({ doc, feed, getTime }), feed };
 }
 
 function bootstrapSkyClarity(doc, getTime) {
   if (!doc.getElementById("card-sky-clarity")) return null;
   const feed = createSkyClarityFeed({ fetchImpl: boundFetch(doc.defaultView) });
-  return createSkyClarityCard({ doc, feed, getTime });
+  return { card: createSkyClarityCard({ doc, feed, getTime }), feed };
 }
 
 export function initApp(doc = document) {
@@ -1356,20 +1358,35 @@ export function initApp(doc = document) {
   let issTracker = null;
   let issPassPlanner = null;
   let satelliteFleet = null;
+  let stargazeScore = null;
+  const spaceWeatherBundle = bootstrapSpaceWeather(doc, getTime);
+  const spaceWeather = spaceWeatherBundle ? spaceWeatherBundle.card : null;
+  const skyClarityBundle = bootstrapSkyClarity(doc, getTime);
+  const skyClarity = skyClarityBundle ? skyClarityBundle.card : null;
+  if (doc.getElementById("card-stargaze-score") && skyClarityBundle) {
+    stargazeScore = createStargazeScoreCard({
+      doc,
+      weatherFeed: skyClarityBundle.feed,
+      auroraFeed: spaceWeatherBundle ? spaceWeatherBundle.feed : null,
+      getTime
+    });
+  }
+  const emitSelectedPass = (pass) => {
+    if (stargazeScore) stargazeScore.setSelectedPass(pass);
+  };
   if (doc.getElementById("fleet-selector")) {
-    satelliteFleet = bootstrapSatelliteFleet(doc, onPassTrajectory, getTime);
+    satelliteFleet = bootstrapSatelliteFleet(doc, onPassTrajectory, getTime, emitSelectedPass);
   } else {
     issTracker = bootstrapIssTracker(doc);
     if (doc.getElementById("iss-next-pass")) {
       issPassPlanner = createIssPassPlanner(doc, {
         getSatrec: () => Promise.resolve(issTracker ? issTracker.getSatrec() : null),
         getTime,
-        onTrajectoryToggle: onPassTrajectory
+        onTrajectoryToggle: onPassTrajectory,
+        onSelectionChange: emitSelectedPass
       });
     }
   }
-  const spaceWeather = bootstrapSpaceWeather(doc, getTime);
-  const skyClarity = bootstrapSkyClarity(doc, getTime);
   timeControl = createTimeControl(doc, {
     onAnnounce: (message) => announceToRegion(doc, win, message)
   });
@@ -1411,10 +1428,11 @@ export function initApp(doc = document) {
       if (sky) sky.applyTimeChange(moment);
       if (dashboard) dashboard.update(moment);
       if (skyClarity) skyClarity.applyTimeChange(moment);
+      if (stargazeScore) stargazeScore.applyTimeChange(moment);
     });
   }
 
-  return { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet, spaceWeather, skyClarity };
+  return { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet, spaceWeather, skyClarity, stargazeScore };
 }
 
 if (

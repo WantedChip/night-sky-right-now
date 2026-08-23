@@ -1324,3 +1324,91 @@ test('fleet controller degrades honestly when elements are unavailable and requi
   noWin.doc.defaultView = null;
   assert.equal(createSatelliteFleet(noWin.doc, {}), null);
 });
+
+test('planner emits selection changes through the cloud-aware synthesis hook', async () => {
+  const env = createPlannerEnvironment();
+  const emissions = [];
+  const satrec = createSatrec(ISS_LINE1, ISS_LINE2);
+  const scanStart = new Date(epochDate(satrec).getTime() + 3600000);
+  const planner = createIssPassPlanner(env.doc, {
+    getSatrec: async () => satrec,
+    now: () => new Date(scanStart.getTime()),
+    getTime: () => new Date(scanStart.getTime()),
+    formatClock: () => '20:42',
+    rescanIntervalMs: 6 * 3600 * 1000,
+    onSelectionChange: (pass) => emissions.push(pass)
+  });
+  assert.ok(planner);
+  assert.ok(
+    emissions.length > 0 && emissions.every((entry) => entry === null),
+    'standby construction emits null selections only'
+  );
+
+  const [locationListener] = env.docListeners.get('locationchange');
+  locationListener({ detail: { lat: 48.137, lon: 11.575, elevation: 520 } });
+  await planner.refresh();
+  const emitted = emissions[emissions.length - 1];
+  assert.ok(emitted && Number.isFinite(emitted.startMs) && Array.isArray(emitted.samples),
+    'completed scan emits the selected pass object');
+  assert.equal(env.els.passBadge.hidden, false, 'orbital badge still renders alongside the hook');
+
+  planner.applyLocation(null);
+  assert.equal(emissions[emissions.length - 1], null, 'clearing the location emits a null selection');
+  planner.destroy();
+
+  const hostile = createPlannerEnvironment();
+  let hostileThrew = false;
+  const hostilePlanner = createIssPassPlanner(hostile.doc, {
+    getSatrec: async () => satrec,
+    now: () => new Date(scanStart.getTime()),
+    getTime: () => new Date(scanStart.getTime()),
+    rescanIntervalMs: 6 * 3600 * 1000,
+    onSelectionChange: () => {
+      hostileThrew = true;
+      throw new Error('synthesis consumer failure');
+    }
+  });
+  hostile.docListeners.get('locationchange')[0]({ detail: { lat: 48.137, lon: 11.575 } });
+  await hostilePlanner.refresh();
+  assert.ok(hostileThrew, 'consumer failure actually exercised the guard');
+  assert.match(hostile.els.nextPass.textContent, /^In \d/,
+    'a throwing synthesis consumer cannot break orbital rendering');
+  hostilePlanner.destroy();
+});
+
+test('fleet emits active-tab selection changes through the cloud-aware synthesis hook', async () => {
+  const env = createFleetEnvironment();
+  const emissions = [];
+  let viewedMs =
+    Math.max(epochDate(createSatrec(ISS_LINE1, ISS_LINE2)).getTime(),
+      epochDate(createSatrec(CSS_LINE1, CSS_LINE2)).getTime()) + 3600000;
+  const fleetController = createSatelliteFleet(env.doc, {
+    getTle: async (satId) => fleetTleProvider(satId),
+    now: () => new Date(viewedMs),
+    getTime: () => new Date(viewedMs),
+    formatClock: () => '20:42',
+    rescanIntervalMs: 6 * 3600 * 1000,
+    onSelectionChange: (pass) => emissions.push(pass)
+  });
+  assert.ok(fleetController);
+  await fleetController.whenReady;
+  assert.ok(emissions.every((entry) => entry === null), 'pre-location ticks emit null selections');
+
+  const [locationListener] = env.docListeners.get('locationchange');
+  locationListener({ detail: { lat: 48.137, lon: 11.575, elevation: 520 } });
+  await fleetController.refresh();
+
+  const issSelection = fleetController.getSelection();
+  assert.ok(issSelection && Number.isFinite(issSelection.startMs));
+  assert.equal(emissions[emissions.length - 1], issSelection,
+    'scan emits exactly the active-tab selection reference');
+
+  env.chips[1].listeners.click[0]();
+  await fleetController.refresh();
+  const tiangongSelection = fleetController.getSelection();
+  if (tiangongSelection) {
+    assert.equal(emissions[emissions.length - 1], tiangongSelection,
+      'tab switch emits the newly selected spacecraft pass');
+  }
+  fleetController.destroy();
+});

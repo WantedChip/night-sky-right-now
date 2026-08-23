@@ -1082,12 +1082,22 @@ export function createIssPassPlanner(doc, options = {}) {
     typeof options.formatClock === "function" ? options.formatClock : defaultPassClock;
   const onTrajectoryToggle =
     typeof options.onTrajectoryToggle === "function" ? options.onTrajectoryToggle : null;
+  const onSelectionChange =
+    typeof options.onSelectionChange === "function" ? options.onSelectionChange : null;
   const rescanIntervalMs = Number.isFinite(options.rescanIntervalMs)
     ? options.rescanIntervalMs
     : PASS_RESCAN_INTERVAL_MS;
 
   const STANDBY_PLAIN = "Flyover predictions appear once your location is set.";
   const STANDBY_STRIP = "RISE \u2014 \u00B7 PEAK \u2014 \u00B7 SET \u2014 \u00B7 MAG \u2014";
+
+  function emitSelection(selected) {
+    if (!onSelectionChange) return;
+    try {
+      onSelectionChange(selected ?? null);
+    } catch {
+    }
+  }
 
   const state = {
     destroyed: false,
@@ -1113,6 +1123,7 @@ export function createIssPassPlanner(doc, options = {}) {
     els.duration.textContent = "\u2014";
     els.strip.textContent = STANDBY_STRIP;
     hideBadge();
+    emitSelection(null);
     els.button.disabled = true;
     els.button.setAttribute("aria-pressed", String(state.showOnChart));
   }
@@ -1141,6 +1152,7 @@ export function createIssPassPlanner(doc, options = {}) {
     els.badge.textContent = badgeText ?? "";
     els.badge.className = `hud-tag pass-badge is-${selected.visibility}`;
     els.badge.hidden = !badgeText;
+    emitSelection(selected);
     els.button.disabled = false;
     els.button.setAttribute("aria-pressed", String(state.showOnChart));
   }
@@ -1397,6 +1409,8 @@ export function createSatelliteFleet(doc, options = {}) {
     typeof options.formatClock === "function" ? options.formatClock : defaultPassClock;
   const onTrajectoryToggle =
     typeof options.onTrajectoryToggle === "function" ? options.onTrajectoryToggle : null;
+  const onSelectionChange =
+    typeof options.onSelectionChange === "function" ? options.onSelectionChange : null;
   const fetchImpl = typeof options.fetchImpl === "function" ? options.fetchImpl : null;
   const rescanIntervalMs = Number.isFinite(options.rescanIntervalMs)
     ? options.rescanIntervalMs
@@ -1518,6 +1532,14 @@ export function createSatelliteFleet(doc, options = {}) {
     els.badge.className = "hud-tag pass-badge";
   }
 
+  function emitSelection(selected) {
+    if (!onSelectionChange) return;
+    try {
+      onSelectionChange(selected ?? null);
+    } catch {
+    }
+  }
+
   function resetPassRows() {
     els.nextPass.textContent = "\u2014";
     els.nextPass.title = "";
@@ -1525,6 +1547,7 @@ export function createSatelliteFleet(doc, options = {}) {
     els.duration.textContent = "\u2014";
     els.passStrip.textContent = STANDBY_STRIP;
     hideBadge();
+    emitSelection(null);
     els.button.disabled = true;
     els.button.setAttribute("aria-pressed", String(state.showOnChart));
   }
@@ -1588,6 +1611,7 @@ export function createSatelliteFleet(doc, options = {}) {
     els.badge.textContent = badge?.text ?? "";
     els.badge.className = `hud-tag pass-badge${badge?.cls ? ` ${badge.cls}` : ""}`;
     els.badge.hidden = !badge;
+    emitSelection(selected);
     els.button.disabled = false;
     els.button.setAttribute("aria-pressed", String(state.showOnChart));
   }
