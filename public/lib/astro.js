@@ -46,6 +46,8 @@ const BISECTION_ITERATIONS = 45;
 const MOON_RISE_SET_LIMIT_DAYS = 2;
 const MOON_PHASE_SEARCH_LIMIT_DAYS = 40;
 const BODY_RISE_SET_LIMIT_DAYS = 2;
+const SUN_ALTITUDE_SEARCH_LIMIT_DAYS = 3;
+const SOLAR_MIDNIGHT_HOUR_ANGLE = 12;
 const STAR_HORIZON_ALT_DEG = -0.5667;
 const STAR_SCAN_SPAN_MS = MS_PER_DAY;
 const STAR_SCAN_STEP_MS = 20 * 60000;
@@ -216,6 +218,22 @@ export function getVisibleBodies(date, observer) {
     .map((name) => getBodyPosition(name, date, observer))
     .filter((position) => position.altitude > 0)
     .sort((a, b) => a.visualMagnitude - b.visualMagnitude);
+}
+
+export function getSolarMidnight(date, observer) {
+  const time = normalizeDate(date);
+  return SearchHourAngle(Body.Sun, observer, SOLAR_MIDNIGHT_HOUR_ANGLE, time).time.date;
+}
+
+export function getSunAltitudeCrossing(date, observer, altitudeDeg, direction) {
+  const time = normalizeDate(date);
+  if (!Number.isFinite(altitudeDeg) || altitudeDeg < -90 || altitudeDeg > 90) {
+    throw new RangeError(`Invalid altitude threshold: ${altitudeDeg}`);
+  }
+  const dir = direction < 0 ? -1 : 1;
+  return astroTimeToDate(
+    SearchAltitude(Body.Sun, observer, dir, time, SUN_ALTITUDE_SEARCH_LIMIT_DAYS, altitudeDeg)
+  );
 }
 
 export function getMoonRiseSet(date, observer) {

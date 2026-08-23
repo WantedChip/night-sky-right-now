@@ -8,6 +8,7 @@ import {
   getVisibleBodies
 } from "./lib/astro.js";
 import { createSkyView } from "./lib/skyview.js";
+import { createTimeControl } from "./lib/timecontrol.js";
 import { loadStoredLocation } from "./lib/location.js";
 
 const REFRESH_INTERVAL_MS = 30000;
@@ -277,7 +278,7 @@ function pickNextEvent(current, followup, now) {
   return null;
 }
 
-function createDashboard(doc) {
+function createDashboard(doc, options = {}) {
   const byId = (id) => doc.getElementById(id);
   const els = {
     sunrise: byId("sunrise-value"),
@@ -303,6 +304,8 @@ function createDashboard(doc) {
   if (required.some((el) => !el)) return null;
 
   const win = doc.defaultView;
+  const getTime = typeof options.getTime === "function" ? options.getTime : () => new Date();
+  const isFrozen = typeof options.isFrozen === "function" ? options.isFrozen : () => false;
   const segments = Array.from(els.twilightBar.querySelectorAll(".twilight-seg"));
   const standby = new Map();
   for (const [key, el] of Object.entries(els)) {
@@ -436,19 +439,19 @@ function createDashboard(doc) {
     renderStandby();
   }
 
-  function update() {
+  function update(now = null) {
     if (!state.observer) {
       renderStandbyCards();
       return;
     }
-    const now = new Date();
+    const moment = isDate(now) ? now : new Date();
     try {
-      renderSunCard(now);
+      renderSunCard(moment);
     } catch {
       renderSunFailure();
     }
     try {
-      renderMoonCard(now);
+      renderMoonCard(moment);
     } catch {
       renderMoonFailure();
     }
@@ -486,20 +489,24 @@ function createDashboard(doc) {
   }
 
   win.addEventListener("locationchange", (event) => applyLocation(event.detail));
-  win.setInterval(update, REFRESH_INTERVAL_MS);
+  win.setInterval(() => {
+    if (!isFrozen()) update(getTime());
+  }, REFRESH_INTERVAL_MS);
   applyLocation(loadStoredLocation());
 
   return { update, applyLocation };
 }
 
-export function initDashboard(doc = document) {
-  return createDashboard(doc);
+export function initDashboard(doc = document, options = {}) {
+  return createDashboard(doc, options);
 }
 
-function createSkyViewController(doc) {
+function createSkyViewController(doc, options = {}) {
   const win = doc.defaultView;
   const canvas = doc.getElementById("sky-canvas");
   if (!win || !canvas) return null;
+  const getTime = typeof options.getTime === "function" ? options.getTime : () => new Date();
+  const isFrozen = typeof options.isFrozen === "function" ? options.isFrozen : () => false;
   const byId = (id) => doc.getElementById(id);
   const els = {
     drawer: byId("target-drawer"),
@@ -599,10 +606,11 @@ function createSkyViewController(doc) {
     }
   }
 
-  function renderVisibleList() {
+  function renderVisibleList(when = null) {
     if (!els.bodiesList) return;
+    const moment = isDate(when) ? when : getTime();
     const visible = locationRecord
-      ? getVisibleBodies(new Date(), observerForList())
+      ? getVisibleBodies(moment, observerForList())
       : [];
     els.bodiesList.textContent = "";
     if (!visible.length) {
@@ -730,13 +738,19 @@ function createSkyViewController(doc) {
   }
 
   function onIntervalTick() {
-    skyview.setTime(new Date());
+    if (isFrozen()) return;
+    applyTimeChange(getTime());
+  }
+
+  function applyTimeChange(value = null) {
+    const moment = isDate(value) ? value : getTime();
+    skyview.setTime(moment);
     if (drawerOpen) {
       const detail = skyview.getSelection();
       if (detail) fillDrawer(detail);
       else closeDrawer();
     }
-    renderVisibleList();
+    renderVisibleList(moment);
   }
 
   win.addEventListener("locationchange", (event) => applyLocation(event.detail));
@@ -744,17 +758,88 @@ function createSkyViewController(doc) {
   applyLocation(loadStoredLocation());
   skyview.setTime(new Date());
   canvas.skyViewController = skyview;
-  return skyview;
+  return {
+    ...skyview,
+    applyTimeChange
+  };
 }
 
-export function initSkyView(doc = document) {
-  return createSkyViewController(doc);
+export function initSkyView(doc = document, options = {}) {
+  return createSkyViewController(doc, options);
 }
 
-if (typeof document !== "undefined" && document.getElementById("card-sun-twilight")) {
-  initDashboard(document);
+function announceToRegion(doc, win, message) {
+  const region = doc.getElementById("a11y-live-region");
+  if (!region || !message) return;
+  region.textContent = "";
+  win.setTimeout(() => {
+    region.textContent = message;
+  }, 30);
 }
 
-if (typeof document !== "undefined" && document.getElementById("sky-canvas")) {
-  initSkyView(document);
+export function initApp(doc = document) {
+  const win = doc.defaultView;
+  if (!win) return null;
+
+  let timeControl = null;
+  const getTime = () => (timeControl ? timeControl.getTargetTime() : new Date());
+  const isFrozen = () => Boolean(timeControl && timeControl.isSimulating());
+
+  const dashboard = doc.getElementById("card-sun-twilight")
+    ? initDashboard(doc, { getTime, isFrozen })
+    : null;
+  const sky = doc.getElementById("sky-canvas") ? initSkyView(doc, { getTime, isFrozen }) : null;
+  timeControl = createTimeControl(doc, {
+    onAnnounce: (message) => announceToRegion(doc, win, message)
+  });
+
+  let cachedObserver = null;
+  function applyLocationToTimeControl(record) {
+    if (!timeControl) return;
+    if (!record || typeof record !== "object" ||
+        !Number.isFinite(record.lat) || !Number.isFinite(record.lon)) {
+      cachedObserver = null;
+      timeControl.setObserver(null);
+      timeControl.setTimeZone(null);
+      return;
+    }
+    cachedObserver = null;
+    timeControl.setTimeZone(resolveTimeZone(record.timezone));
+    try {
+      cachedObserver = getObserver(
+        record.lat,
+        record.lon,
+        Number.isFinite(record.elevation) ? record.elevation : 0
+      );
+    } catch {
+      cachedObserver = null;
+    }
+    timeControl.setObserver(cachedObserver);
+  }
+
+  win.addEventListener("locationchange", (event) => applyLocationToTimeControl(event.detail));
+  applyLocationToTimeControl(loadStoredLocation());
+
+  if (timeControl) {
+    win.addEventListener("timechange", (event) => {
+      const detail = event.detail || {};
+      const moment = detail.targetTime instanceof Date &&
+        Number.isFinite(detail.targetTime.getTime())
+        ? detail.targetTime
+        : getTime();
+      if (sky) sky.applyTimeChange(moment);
+      if (dashboard) dashboard.update(moment);
+    });
+  }
+
+  return { dashboard, sky, timeControl };
+}
+
+if (
+  typeof document !== "undefined" &&
+  (document.getElementById("card-sun-twilight") ||
+    document.getElementById("sky-canvas") ||
+    document.getElementById("time-scrubber-dock"))
+) {
+  initApp(document);
 }

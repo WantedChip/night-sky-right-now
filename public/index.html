@@ -51,6 +51,10 @@
           [ 🧭 Look Up ]
         </button>
       </div>
+      <div id="simulation-pill" class="simulation-pill" hidden>
+        <span class="simulation-pill-text telemetry-normal" id="simulation-pill-label">SIMULATION TIME: +00h 00m</span>
+        <button type="button" id="reset-time" class="btn btn-sm simulation-reset" hidden>Reset to Now</button>
+      </div>
     </div>
   </header>
 
@@ -92,7 +96,6 @@
             <button type="button" class="btn btn-sm" data-preset="dawn" disabled>Dawn</button>
             <button type="button" class="btn btn-sm" data-preset="peak" disabled>Peak Darkness</button>
           </div>
-          <button type="button" id="reset-time" class="btn btn-sm" hidden>Reset to Now</button>
         </div>
 
         <div id="reticle-controls" class="reticle-controls" role="group" aria-label="Cardinal heading controls">
