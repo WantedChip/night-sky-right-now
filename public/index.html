@@ -71,6 +71,14 @@
           <canvas id="sky-canvas" width="1280" height="960" role="img" aria-label="Interactive polar sky view chart. Celestial bodies above your horizon are plotted by azimuth and altitude; use the Visible Tonight list below for keyboard access.">
             <p>Your browser does not support the HTML5 canvas. Use the Visible Tonight list below to browse celestial bodies.</p>
           </canvas>
+          <button type="button" id="sky-layers-toggle" class="btn frame-toggle" aria-pressed="true" title="Toggle constellation lines, asterism names and body labels">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <polyline points="4 19 9 12 13 15 20 6"></polyline>
+              <circle cx="9" cy="12" r="1.4"></circle>
+              <circle cx="13" cy="15" r="1.4"></circle>
+            </svg>
+            <span aria-hidden="true">[ Asterisms ]</span>
+          </button>
         </div>
 
         <div id="time-scrubber-dock" class="scrubber-dock">

@@ -9,7 +9,9 @@ import {
   formatCountdownDH,
   formatDegrees,
   moonLitPath,
-  buildTwilightSegments
+  buildTwilightSegments,
+  readOverlayPreference,
+  writeOverlayPreference
 } from "../public/app.js";
 import {
   getObserver,
@@ -135,4 +137,32 @@ test("next full and new moon fall within one synodic month of a fixed epoch", ()
 
   const moon = getMoonData(epoch, observer);
   assert.ok(moon.illuminationFraction >= 0 && moon.illuminationFraction <= 1);
+});
+
+function createMemoryStorage(initial = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => { map.set(key, String(value)); }
+  };
+}
+
+test("overlay preference defaults to enabled and survives corrupt storage", () => {
+  assert.equal(readOverlayPreference(createMemoryStorage()), true);
+  assert.equal(readOverlayPreference(createMemoryStorage({ nightsky_settings: "{not json" })), true);
+  assert.equal(
+    readOverlayPreference(createMemoryStorage({ nightsky_settings: JSON.stringify({ other: 1 }) })),
+    true
+  );
+});
+
+test("overlay preference round-trips and preserves sibling settings", () => {
+  const storage = createMemoryStorage({
+    nightsky_settings: JSON.stringify({ redVision: true })
+  });
+  writeOverlayPreference(storage, false);
+  assert.equal(readOverlayPreference(storage), false);
+  assert.deepEqual(JSON.parse(storage.getItem("nightsky_settings")), { redVision: true, asterisms: false });
+  writeOverlayPreference(storage, true);
+  assert.equal(readOverlayPreference(storage), true);
 });

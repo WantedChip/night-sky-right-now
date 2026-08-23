@@ -8,7 +8,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const skyviewUrl = pathToFileURL(path.join(ROOT, 'public', 'lib', 'skyview.js')).href;
 const vendorUrl = pathToFileURL(path.join(ROOT, 'public', 'lib', 'vendor', 'astronomy-engine.js')).href;
 
-const { normalizeBearing, projectHorizontal, starRadius, starAlpha, equatorialToHorizontal, createSkyView }
+const { normalizeBearing, projectHorizontal, starRadius, starAlpha, equatorialToHorizontal, illuminatedFraction, brightLimbUnitVector, linkConstellationStars, createSkyView }
   = await import(skyviewUrl);
 const { Observer, MakeTime, VectorFromSphere, Rotation_EQJ_HOR, RotateVector, HorizonFromVector }
   = await import(vendorUrl);
@@ -155,5 +155,100 @@ describe('module surface', () => {
     assert.equal(typeof createSkyView, 'function');
     assert.throws(() => createSkyView(null), TypeError);
     assert.throws(() => createSkyView({}), TypeError);
+  });
+});
+
+function horizontalUnitVector(azDeg, altDeg) {
+  const azRad = azDeg * Math.PI / 180;
+  const altRad = altDeg * Math.PI / 180;
+  const cosAlt = Math.cos(altRad);
+  return {
+    x: cosAlt * Math.sin(azRad),
+    y: cosAlt * Math.cos(azRad),
+    z: Math.sin(altRad)
+  };
+}
+
+describe('lunar glyph math', () => {
+  it('derives illuminated fraction k = (1 - cos elongation) / 2', () => {
+    assert.ok(Math.abs(illuminatedFraction(0)) < EPS);
+    assert.ok(Math.abs(illuminatedFraction(90) - 0.5) < EPS);
+    assert.ok(Math.abs(illuminatedFraction(180) - 1) < EPS);
+    assert.ok(Math.abs(illuminatedFraction(45) - (1 - Math.SQRT1_2) / 2) < EPS);
+    assert.ok(Math.abs(illuminatedFraction(315) - illuminatedFraction(45)) < EPS);
+    let previous = -1;
+    for (let elongation = 0; elongation <= 180; elongation += 15) {
+      const fraction = illuminatedFraction(elongation);
+      assert.ok(fraction >= previous, `fraction decreased at ${elongation}`);
+      previous = fraction;
+    }
+    assert.equal(illuminatedFraction(Number.NaN), 0);
+  });
+
+  it('aims the bright-limb tangent sunward while staying perpendicular to the moon vector', () => {
+    const moonAz = 210, moonAlt = 35, sunAz = 260, sunAlt = 8;
+    const limb = brightLimbUnitVector(moonAz, moonAlt, sunAz, sunAlt);
+    assert.ok(limb);
+    const moonVec = horizontalUnitVector(moonAz, moonAlt);
+    const sunVec = horizontalUnitVector(sunAz, sunAlt);
+    const perpendicularity = limb.x * moonVec.x + limb.y * moonVec.y + limb.z * moonVec.z;
+    assert.ok(Math.abs(perpendicularity) < 1e-9);
+    const chord = { x: sunVec.x - moonVec.x, y: sunVec.y - moonVec.y, z: sunVec.z - moonVec.z };
+    const sunward = limb.x * chord.x + limb.y * chord.y + limb.z * chord.z;
+    assert.ok(sunward > 0, 'bright-limb tangent does not point toward the sun');
+  });
+
+  it('guards degenerate geometries with a null direction', () => {
+    assert.equal(brightLimbUnitVector(100, 20, 100, 20), null);
+    assert.equal(brightLimbUnitVector(0, 0, 180, 0), null);
+    assert.equal(brightLimbUnitVector(45, -10, 225, 10), null);
+  });
+});
+
+describe('constellation asterism linking', () => {
+  const starsJson = JSON.parse(fs.readFileSync(
+    path.join(ROOT, 'public', 'data', 'stars.json'), 'utf8'));
+  const constellationsJson = JSON.parse(fs.readFileSync(
+    path.join(ROOT, 'public', 'data', 'constellations.json'), 'utf8'));
+  const catalog = {
+    count: starsJson.stars.length,
+    ids: Int32Array.from(starsJson.stars.map((row) => row[0]))
+  };
+
+  it('resolves every curated segment endpoint against the shipped catalog', () => {
+    const { groups, skipped } = linkConstellationStars(catalog, constellationsJson);
+    assert.equal(skipped, 0);
+    assert.equal(groups.length, Object.keys(constellationsJson).length);
+    const expectedSegments = Object.values(constellationsJson)
+      .reduce((sum, figure) => sum + figure.lines.length, 0);
+    const linkedSegments = groups.reduce((sum, group) => sum + group.indices.length / 2, 0);
+    assert.equal(linkedSegments, expectedSegments);
+    for (const group of groups) {
+      assert.ok(group.name.length >= 2, `name too short for ${group.abbr}`);
+      assert.equal(group.name, group.name.toUpperCase(), `name not uppercased for ${group.abbr}`);
+      for (const index of group.indices) {
+        assert.ok(Number.isInteger(index) && index >= 0 && index < catalog.count,
+          `index out of range in ${group.abbr}`);
+      }
+    }
+    const orion = groups.find((group) => group.abbr === 'Ori');
+    assert.ok(orion, 'Orion figure missing');
+    assert.equal(orion.name, 'ORION');
+  });
+
+  it('defensively skips dangling star references instead of throwing', () => {
+    const { groups, skipped } = linkConstellationStars(catalog, {
+      Ori: { name: 'Orion', lines: [[2061, 1790], [999999, 2061]] },
+      Bad: { name: 'Broken' }
+    });
+    assert.equal(skipped, 1);
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].indices.length, 2);
+  });
+
+  it('rejects malformed payloads loudly', () => {
+    assert.throws(() => linkConstellationStars(catalog, null), TypeError);
+    assert.throws(() => linkConstellationStars(catalog, 42), TypeError);
+    assert.throws(() => linkConstellationStars(null, constellationsJson), TypeError);
   });
 });

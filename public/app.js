@@ -14,6 +14,33 @@ const MINUTE_MS = 60000;
 const HOUR_MS = 3600000;
 const DAY_MS = 86400000;
 
+const OVERLAY_PREF_KEY = "nightsky_settings";
+
+export function readOverlayPreference(storage) {
+  try {
+    const raw = storage.getItem(OVERLAY_PREF_KEY);
+    if (!raw) return true;
+    const parsed = JSON.parse(raw);
+    return typeof parsed?.asterisms === "boolean" ? parsed.asterisms : true;
+  } catch {
+    return true;
+  }
+}
+
+export function writeOverlayPreference(storage, enabled) {
+  try {
+    let settings = {};
+    const raw = storage.getItem(OVERLAY_PREF_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") settings = parsed;
+    }
+    settings.asterisms = Boolean(enabled);
+    storage.setItem(OVERLAY_PREF_KEY, JSON.stringify(settings));
+  } catch {
+  }
+}
+
 const TWILIGHT_SEGMENTS = [
   { key: "day", label: "Day", todayKey: "sunrise", nextKey: null, endFromToday: "civilDusk" },
   { key: "civil", label: "Civil twilight", todayKey: "civilDusk", endFromToday: "nauticalDusk" },
@@ -367,6 +394,27 @@ function createSkyViewController(doc) {
   const canvas = doc.getElementById("sky-canvas");
   if (!win || !canvas) return null;
   const skyview = createSkyView(canvas);
+  const toggleButton = doc.getElementById("sky-layers-toggle");
+
+  let overlaysEnabled = readOverlayPreference(win.localStorage || {
+    getItem: () => null,
+    setItem: () => {}
+  });
+  skyview.setOverlaysEnabled(overlaysEnabled);
+
+  function syncToggleButton() {
+    toggleButton.setAttribute("aria-pressed", String(overlaysEnabled));
+  }
+
+  if (toggleButton) {
+    syncToggleButton();
+    toggleButton.addEventListener("click", () => {
+      overlaysEnabled = !overlaysEnabled;
+      skyview.setOverlaysEnabled(overlaysEnabled);
+      writeOverlayPreference(win.localStorage, overlaysEnabled);
+      syncToggleButton();
+    });
+  }
 
   function resolveObserver(record) {
     if (!record || typeof record !== "object" ||

@@ -4,6 +4,7 @@ import {
   Rotation_EQD_HOR,
   Rotation_EQJ_EQD
 } from "./vendor/astronomy-engine.js";
+import { getBodyPosition, getMoonData, SUPPORTED_BODIES } from "./astro.js";
 
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
@@ -33,6 +34,22 @@ const STAR_FADE_END_ALT_DEG = -0.75;
 const HALO_MAGNITUDE_LIMIT = 2.2;
 const FONT_TELEMETRY = '"JetBrains Mono", ui-monospace, Consolas, monospace';
 const FONT_BODY = '"General Sans", ui-sans-serif, system-ui, sans-serif';
+const SUN_CORE_RADIUS_PX = 5;
+const SUN_CORONA_RADIUS_RATIO = 3.2;
+const MOON_DISC_RADIUS_PX = 5.25;
+const PLANET_MIN_RADIUS_PX = 2.2;
+const PLANET_MAX_RADIUS_PX = 4.6;
+const PLANET_GLOW_MAGNITUDE_LIMIT = 1.5;
+const PLANET_HALO_ALPHA = 0.12;
+const SATURN_RING_LENGTH_RATIO = 1.9;
+const SATURN_RING_TILT_RAD = -0.34;
+const BRIGHT_LIMB_PROBE_DEG = 0.5;
+const MOON_GHOST_ALPHA = 0.16;
+const BODY_LABEL_GAP_PX = 7;
+const BODY_LABEL_ALPHA = 0.85;
+const CONSTELLATION_LINE_ALPHA = 0.25;
+const CONSTELLATION_NAME_ALPHA = 0.72;
+const CONSTELLATION_FONT_SIZE_PX = 9;
 
 export function normalizeBearing(degrees) {
   const value = Number(degrees);
@@ -59,6 +76,48 @@ export function starRadius(visualMagnitude) {
 export function starAlpha(visualMagnitude) {
   if (!Number.isFinite(visualMagnitude)) return 0.22;
   return Math.min(1, Math.max(0.22, 1.15 - 0.16 * visualMagnitude));
+}
+
+export function illuminatedFraction(elongationDeg) {
+  if (!Number.isFinite(elongationDeg)) return 0;
+  const angle = ((elongationDeg % FULL_TURN_DEG) + FULL_TURN_DEG) % FULL_TURN_DEG;
+  return (1 - Math.cos(angle * DEG2RAD)) / 2;
+}
+
+function horizontalVector(azimuthDeg, altitudeDeg) {
+  const azimuthRad = azimuthDeg * DEG2RAD;
+  const altitudeRad = altitudeDeg * DEG2RAD;
+  const cosAltitude = Math.cos(altitudeRad);
+  return {
+    x: cosAltitude * Math.sin(azimuthRad),
+    y: cosAltitude * Math.cos(azimuthRad),
+    z: Math.sin(altitudeRad)
+  };
+}
+
+export function brightLimbUnitVector(moonAzDeg, moonAltDeg, sunAzDeg, sunAltDeg) {
+  const moon = horizontalVector(moonAzDeg, moonAltDeg);
+  const sun = horizontalVector(sunAzDeg, sunAltDeg);
+  const dot = moon.x * sun.x + moon.y * sun.y + moon.z * sun.z;
+  let tx = sun.x - dot * moon.x;
+  let ty = sun.y - dot * moon.y;
+  let tz = sun.z - dot * moon.z;
+  const norm = Math.hypot(tx, ty, tz);
+  if (norm < 1e-9) return null;
+  return { x: tx / norm, y: ty / norm, z: tz / norm };
+}
+
+function offsetHorizontal(azimuthDeg, altitudeDeg, unitX, unitY, unitZ, deltaRad) {
+  const base = horizontalVector(azimuthDeg, altitudeDeg);
+  const cosDelta = Math.cos(deltaRad);
+  const sinDelta = Math.sin(deltaRad);
+  const x = base.x * cosDelta + unitX * sinDelta;
+  const y = base.y * cosDelta + unitY * sinDelta;
+  const z = base.z * cosDelta + unitZ * sinDelta;
+  return {
+    azimuth: normalizeBearing(Math.atan2(x, y) * RAD2DEG),
+    altitude: Math.asin(Math.max(-1, Math.min(1, z))) * RAD2DEG
+  };
 }
 
 function rotateEquatorialToHorizontal(matrix, raDeg, decDeg) {
@@ -150,7 +209,7 @@ function readPalette(doc, win) {
     const value = style ? style.getPropertyValue(name).trim() : "";
     return value || fallback;
   };
-  return {
+  const palette = {
     void: token("--color-bg-void", "#080a10"),
     card: token("--color-surface-card", "#10141e"),
     borderSubtle: token("--color-border-subtle", "#1f2637"),
@@ -159,8 +218,48 @@ function readPalette(doc, win) {
     textSecondary: token("--color-text-secondary", "#cbd5e1"),
     textMuted: token("--color-text-muted", "#94a3b8"),
     textFaint: token("--color-text-faint", "#64748b"),
-    gold: token("--color-celestial-gold", "#f3c969")
+    gold: token("--color-celestial-gold", "#f3c969"),
+    amber: token("--color-celestial-amber", "#e5b842"),
+    orange: token("--color-radiant-orange", "#fb923c")
   };
+  palette.goldRgb = parseHexColor(palette.gold, [243, 201, 105]);
+  palette.amberRgb = parseHexColor(palette.amber, [229, 184, 66]);
+  palette.orangeRgb = parseHexColor(palette.orange, [251, 146, 60]);
+  palette.primaryRgb = parseHexColor(palette.textPrimary, [241, 245, 249]);
+  palette.faintRgb = parseHexColor(palette.textFaint, [100, 116, 139]);
+  return palette;
+}
+
+export function linkConstellationStars(catalog, payload) {
+  if (!catalog || !(catalog.ids instanceof Int32Array) || !Number.isFinite(catalog.count)) {
+    throw new TypeError("linkConstellationStars requires a parsed star catalog.");
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new TypeError("Constellation payload must be an object keyed by IAU abbreviation.");
+  }
+  const indexOf = new Map();
+  for (let i = 0; i < catalog.count; i++) {
+    indexOf.set(catalog.ids[i], i);
+  }
+  const groups = [];
+  let skipped = 0;
+  for (const [abbr, entry] of Object.entries(payload)) {
+    if (!entry || !Array.isArray(entry.lines)) continue;
+    const indices = [];
+    for (const pair of entry.lines) {
+      if (!Array.isArray(pair) || pair.length !== 2) continue;
+      const indexA = indexOf.get(pair[0] | 0);
+      const indexB = indexOf.get(pair[1] | 0);
+      if (indexA === undefined || indexB === undefined) {
+        skipped++;
+        continue;
+      }
+      indices.push(indexA, indexB);
+    }
+    const name = String(entry.name || abbr).trim().toUpperCase();
+    groups.push({ abbr, name, indices, centroidX: 0, centroidY: 0, anchorCount: 0 });
+  }
+  return { groups, skipped };
 }
 
 function fillCircle(ctx, x, y, radius) {
@@ -187,7 +286,13 @@ export function createSkyView(canvas) {
     astroDirty: true,
     catalog: null,
     catalogStatus: "idle",
-    lastCatalogAttemptMs: 0
+    lastCatalogAttemptMs: 0,
+    showOverlays: true,
+    bodies: [],
+    constellationData: null,
+    constellationStatus: "idle",
+    lastConstellationAttemptMs: 0,
+    constellationLinks: null
   };
 
   const layout = {
@@ -249,6 +354,7 @@ export function createSkyView(canvas) {
         state.catalog = parseCatalog(payload);
         state.catalogStatus = "ready";
         state.astroDirty = true;
+        relinkConstellations();
         markDirty();
       })
       .catch(() => {
@@ -257,25 +363,91 @@ export function createSkyView(canvas) {
       });
   }
 
+  function ensureConstellations() {
+    if (state.constellationStatus === "ready" || state.constellationStatus === "loading") return;
+    const now = Date.now();
+    if (state.lastConstellationAttemptMs && now - state.lastConstellationAttemptMs < CATALOG_RETRY_MS) return;
+    state.lastConstellationAttemptMs = now;
+    state.constellationStatus = "loading";
+    fetch(new URL("../data/constellations.json", import.meta.url))
+      .then((response) => {
+        if (!response.ok) throw new Error(`Constellation data HTTP ${response.status}`);
+        return response.json();
+      })
+      .then((payload) => {
+        state.constellationData = payload;
+        state.constellationStatus = "ready";
+        relinkConstellations();
+        markDirty();
+      })
+      .catch(() => {
+        state.constellationStatus = "error";
+      });
+  }
+
+  function relinkConstellations() {
+    state.constellationLinks =
+      state.catalog && state.constellationData
+        ? linkConstellationStars(state.catalog, state.constellationData)
+        : null;
+  }
+
   function recomputeAstro() {
     const catalog = state.catalog;
-    if (!catalog || !state.observer) return;
-    const time = MakeTime(new Date(state.timeMs));
-    const combined = CombineRotation(
-      Rotation_EQJ_EQD(time),
-      Rotation_EQD_HOR(time, state.observer)
-    ).rot;
-    const { rightAscensions, declinations, azimuths, altitudes } = catalog;
-    for (let i = 0; i < catalog.count; i++) {
-      const horizontal = rotateEquatorialToHorizontal(
-        combined,
-        rightAscensions[i],
-        declinations[i]
-      );
-      azimuths[i] = horizontal.azimuth;
-      altitudes[i] = horizontal.altitude;
+    if (catalog && state.observer) {
+      const time = MakeTime(new Date(state.timeMs));
+      const combined = CombineRotation(
+        Rotation_EQJ_EQD(time),
+        Rotation_EQD_HOR(time, state.observer)
+      ).rot;
+      const { rightAscensions, declinations, azimuths, altitudes } = catalog;
+      for (let i = 0; i < catalog.count; i++) {
+        const horizontal = rotateEquatorialToHorizontal(
+          combined,
+          rightAscensions[i],
+          declinations[i]
+        );
+        azimuths[i] = horizontal.azimuth;
+        altitudes[i] = horizontal.altitude;
+      }
     }
+    recomputeBodies();
     state.astroDirty = false;
+  }
+
+  function recomputeBodies() {
+    if (!state.observer) {
+      state.bodies = [];
+      return;
+    }
+    const date = new Date(state.timeMs);
+    try {
+      const snapshot = [];
+      for (const name of SUPPORTED_BODIES) {
+        if (name === "Moon") {
+          const moon = getMoonData(date, state.observer);
+          snapshot.push({
+            name,
+            azimuth: moon.azimuth,
+            altitude: moon.altitude,
+            magnitude: moon.visualMagnitude,
+            elongationDeg: moon.phaseAngleDegrees
+          });
+        } else {
+          const position = getBodyPosition(name, date, state.observer);
+          snapshot.push({
+            name,
+            azimuth: position.azimuth,
+            altitude: position.altitude,
+            magnitude: position.visualMagnitude,
+            elongationDeg: null
+          });
+        }
+      }
+      state.bodies = snapshot;
+    } catch {
+      state.bodies = [];
+    }
   }
 
   function syncSize() {
@@ -385,7 +557,6 @@ export function createSkyView(canvas) {
   function drawStars(view) {
     const catalog = state.catalog;
     if (!catalog || !state.observer) return;
-    if (state.astroDirty) recomputeAstro();
     const { cx, cy, radius, palette } = view;
     const { azimuths, altitudes, magnitudes } = catalog;
     const scratch = acquireScratch(catalog.count);
@@ -419,12 +590,224 @@ export function createSkyView(canvas) {
     ctx.globalAlpha = 1;
   }
 
+  const PLANET_COLOR_KEYS = {
+    Mercury: "faintRgb",
+    Venus: "primaryRgb",
+    Mars: "orangeRgb",
+    Jupiter: "goldRgb",
+    Saturn: "amberRgb"
+  };
+
+  function findSnapshotBody(name) {
+    for (const body of state.bodies) {
+      if (body.name === name) return body;
+    }
+    return null;
+  }
+
+  function glyphRadius(body) {
+    if (body.name === "Moon") return MOON_DISC_RADIUS_PX;
+    if (body.name === "Sun") return SUN_CORE_RADIUS_PX;
+    return clamp(starRadius(body.magnitude), PLANET_MIN_RADIUS_PX, PLANET_MAX_RADIUS_PX);
+  }
+
+  function drawSun(view, point) {
+    const { palette } = view;
+    const coronaRadius = SUN_CORE_RADIUS_PX * SUN_CORONA_RADIUS_RATIO;
+    const corona = ctx.createRadialGradient(
+      point.x,
+      point.y,
+      SUN_CORE_RADIUS_PX * 0.4,
+      point.x,
+      point.y,
+      coronaRadius
+    );
+    corona.addColorStop(0, rgba(palette.goldRgb, 0.38));
+    corona.addColorStop(1, rgba(palette.goldRgb, 0));
+    ctx.fillStyle = corona;
+    fillCircle(ctx, point.x, point.y, coronaRadius);
+    ctx.fillStyle = palette.gold;
+    fillCircle(ctx, point.x, point.y, SUN_CORE_RADIUS_PX);
+  }
+
+  function drawMoon(view, point, body) {
+    const { palette } = view;
+    const radiusPx = MOON_DISC_RADIUS_PX;
+    const elongation = Number.isFinite(body.elongationDeg)
+      ? ((body.elongationDeg % FULL_TURN_DEG) + FULL_TURN_DEG) % FULL_TURN_DEG
+      : 0;
+    const elongationRad = elongation * DEG2RAD;
+    const terminatorRx = radiusPx * Math.abs(Math.cos(elongationRad));
+    ctx.fillStyle = rgba(palette.faintRgb, MOON_GHOST_ALPHA);
+    fillCircle(ctx, point.x, point.y, radiusPx);
+    let tilt = 0;
+    const sun = findSnapshotBody("Sun");
+    if (sun) {
+      const limb = brightLimbUnitVector(body.azimuth, body.altitude, sun.azimuth, sun.altitude);
+      if (limb) {
+        const probe = offsetHorizontal(
+          body.azimuth,
+          body.altitude,
+          limb.x,
+          limb.y,
+          limb.z,
+          BRIGHT_LIMB_PROBE_DEG * DEG2RAD
+        );
+        const probePoint = projectHorizontal(
+          probe.azimuth,
+          probe.altitude,
+          view.cx,
+          view.cy,
+          view.radius,
+          state.headingDeg
+        );
+        const dirX = probePoint.x - point.x;
+        const dirY = probePoint.y - point.y;
+        if (dirX * dirX + dirY * dirY > 1e-6) tilt = Math.atan2(dirY, dirX);
+      }
+    }
+    ctx.save();
+    ctx.translate(point.x, point.y);
+    ctx.rotate(tilt);
+    ctx.beginPath();
+    ctx.arc(0, 0, radiusPx, -Math.PI / 2, Math.PI / 2, false);
+    ctx.ellipse(0, 0, terminatorRx, radiusPx, 0, Math.PI / 2, -Math.PI / 2, Math.cos(elongationRad) >= 0);
+    ctx.closePath();
+    ctx.fillStyle = palette.gold;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawPlanet(view, point, body) {
+    const { palette } = view;
+    const rgb = palette[PLANET_COLOR_KEYS[body.name]] || palette.primaryRgb;
+    const color = rgba(rgb, 1);
+    const radiusPx = clamp(starRadius(body.magnitude), PLANET_MIN_RADIUS_PX, PLANET_MAX_RADIUS_PX);
+    if (body.magnitude <= PLANET_GLOW_MAGNITUDE_LIMIT) {
+      ctx.globalAlpha = PLANET_HALO_ALPHA;
+      ctx.fillStyle = color;
+      fillCircle(ctx, point.x, point.y, radiusPx * 2.6);
+      ctx.globalAlpha = 1;
+    }
+    if (body.name === "Saturn") {
+      const halfLength = radiusPx * SATURN_RING_LENGTH_RATIO;
+      const tiltX = Math.cos(SATURN_RING_TILT_RAD) * halfLength;
+      const tiltY = Math.sin(SATURN_RING_TILT_RAD) * halfLength;
+      ctx.strokeStyle = rgba(palette.amberRgb, 0.85);
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(point.x - tiltX, point.y - tiltY);
+      ctx.lineTo(point.x + tiltX, point.y + tiltY);
+      ctx.stroke();
+    }
+    ctx.fillStyle = color;
+    fillCircle(ctx, point.x, point.y, radiusPx);
+  }
+
+  function drawBodies(view) {
+    if (!state.observer || !state.bodies.length) return;
+    const { cx, cy, radius } = view;
+    for (const body of state.bodies) {
+      if (body.altitude <= STAR_FADE_END_ALT_DEG) continue;
+      const point = projectHorizontal(body.azimuth, body.altitude, cx, cy, radius, state.headingDeg);
+      const dx = point.x - cx;
+      const dy = point.y - cy;
+      if (dx * dx + dy * dy > (radius + 6) * (radius + 6)) continue;
+      if (body.name === "Sun") drawSun(view, point);
+      else if (body.name === "Moon") drawMoon(view, point, body);
+      else drawPlanet(view, point, body);
+    }
+  }
+
+  function drawBodyLabels(view) {
+    if (!state.observer || !state.bodies.length) return;
+    const { cx, cy, radius, palette } = view;
+    ctx.font = `600 10px ${FONT_TELEMETRY}`;
+    ctx.fillStyle = rgba(palette.primaryRgb, BODY_LABEL_ALPHA);
+    ctx.textBaseline = "middle";
+    for (const body of state.bodies) {
+      if (body.altitude <= STAR_FADE_END_ALT_DEG) continue;
+      const point = projectHorizontal(body.azimuth, body.altitude, cx, cy, radius, state.headingDeg);
+      const dx = point.x - cx;
+      const dy = point.y - cy;
+      if (dx * dx + dy * dy > (radius - 6) * (radius - 6)) continue;
+      const gap = glyphRadius(body) + BODY_LABEL_GAP_PX;
+      if (point.x <= cx) {
+        ctx.textAlign = "left";
+        ctx.fillText(body.name.toUpperCase(), point.x + gap, point.y);
+      } else {
+        ctx.textAlign = "right";
+        ctx.fillText(body.name.toUpperCase(), point.x - gap, point.y);
+      }
+    }
+  }
+
+  function drawConstellationLayer(view) {
+    const links = state.constellationLinks;
+    const catalog = state.catalog;
+    if (!links || !catalog || !links.groups.length) return;
+    const { cx, cy, radius, palette } = view;
+    const { azimuths, altitudes } = catalog;
+    const limitSq = (radius + 2) * (radius + 2);
+    ctx.strokeStyle = rgba(palette.faintRgb, CONSTELLATION_LINE_ALPHA);
+    ctx.lineWidth = 1;
+    for (const group of links.groups) {
+      const indices = group.indices;
+      let sumX = 0;
+      let sumY = 0;
+      let anchors = 0;
+      ctx.beginPath();
+      for (let p = 0; p < indices.length; p += 2) {
+        const indexA = indices[p];
+        const indexB = indices[p + 1];
+        const altitudeA = altitudes[indexA];
+        const altitudeB = altitudes[indexB];
+        if (altitudeA <= STAR_FADE_END_ALT_DEG || altitudeB <= STAR_FADE_END_ALT_DEG) continue;
+        const pointA = projectHorizontal(azimuths[indexA], altitudeA, cx, cy, radius, state.headingDeg);
+        const pointB = projectHorizontal(azimuths[indexB], altitudeB, cx, cy, radius, state.headingDeg);
+        const dxA = pointA.x - cx;
+        const dyA = pointA.y - cy;
+        const dxB = pointB.x - cx;
+        const dyB = pointB.y - cy;
+        if (dxA * dxA + dyA * dyA > limitSq && dxB * dxB + dyB * dyB > limitSq) continue;
+        ctx.moveTo(pointA.x, pointA.y);
+        ctx.lineTo(pointB.x, pointB.y);
+        sumX += pointA.x + pointB.x;
+        sumY += pointA.y + pointB.y;
+        anchors += 2;
+      }
+      ctx.stroke();
+      group.centroidX = anchors ? sumX / anchors : 0;
+      group.centroidY = anchors ? sumY / anchors : 0;
+      group.anchorCount = anchors;
+    }
+    ctx.font = `500 ${CONSTELLATION_FONT_SIZE_PX}px ${FONT_TELEMETRY}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = rgba(palette.faintRgb, CONSTELLATION_NAME_ALPHA);
+    const supportsLetterSpacing = "letterSpacing" in ctx;
+    if (supportsLetterSpacing) ctx.letterSpacing = "1px";
+    const innerLimitSq = (radius - 10) * (radius - 10);
+    for (const group of links.groups) {
+      if (!group.anchorCount) continue;
+      const dx = group.centroidX - cx;
+      const dy = group.centroidY - cy;
+      if (dx * dx + dy * dy > innerLimitSq) continue;
+      ctx.fillText(group.name, group.centroidX, group.centroidY);
+    }
+    if (supportsLetterSpacing) ctx.letterSpacing = "0px";
+  }
+
   function drawSkyContent(view) {
+    if (state.astroDirty) recomputeAstro();
     clipToHorizon(view, () => {
       drawBackdrop(view);
       drawAltitudeRings(view);
       drawZenithMarker(view);
+      if (state.showOverlays) drawConstellationLayer(view);
       drawStars(view);
+      drawBodies(view);
+      if (state.showOverlays) drawBodyLabels(view);
       drawAzimuthTicks(view);
     });
   }
@@ -547,6 +930,7 @@ export function createSkyView(canvas) {
     state.timeMs = ms;
     state.astroDirty = true;
     ensureCatalog();
+    ensureConstellations();
     markDirty();
   }
 
@@ -559,6 +943,17 @@ export function createSkyView(canvas) {
 
   function getHeading() {
     return state.headingDeg;
+  }
+
+  function setOverlaysEnabled(enabled) {
+    const value = Boolean(enabled);
+    if (value === state.showOverlays) return;
+    state.showOverlays = value;
+    markDirty();
+  }
+
+  function getOverlaysEnabled() {
+    return state.showOverlays;
   }
 
   function project(azimuthDeg, altitudeDeg) {
@@ -615,12 +1010,15 @@ export function createSkyView(canvas) {
 
   syncSize();
   ensureCatalog();
+  ensureConstellations();
 
   return {
     setObserver,
     setTime,
     setHeading,
     getHeading,
+    setOverlaysEnabled,
+    getOverlaysEnabled,
     project,
     markDirty,
     destroy

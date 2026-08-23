@@ -605,6 +605,28 @@ h3 {
   cursor: grabbing;
 }
 
+.frame-toggle {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  z-index: 5;
+  font-family: var(--font-telemetry);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  background-color: color-mix(in srgb, var(--color-surface-card) 84%, transparent);
+}
+
+.frame-toggle .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.frame-toggle[aria-pressed="false"] {
+  color: var(--color-text-dim);
+  background-color: color-mix(in srgb, var(--color-surface-card) 55%, transparent);
+}
+
 .scrubber-dock {
   display: flex;
   flex-wrap: wrap;
