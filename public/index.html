@@ -48,7 +48,7 @@
             <circle cx="12" cy="12" r="9"></circle>
             <path d="m14.8 9.2-1.7 5-5 1.7 1.7-5z"></path>
           </svg>
-          [ 🧭 Look Up ]
+          <span id="look-up-trigger-label">[ 🧭 Look Up ]</span>
         </button>
       </div>
       <div id="simulation-pill" class="simulation-pill" hidden>
@@ -387,6 +387,7 @@
     </div>
   </footer>
 
+  <div id="toast-container" class="toast-container" role="status" aria-live="polite"></div>
   <div id="a11y-live-region" aria-live="polite" aria-atomic="true" class="sr-only"></div>
   <script type="module" src="./app.js"></script>
 </body>

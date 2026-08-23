@@ -26,6 +26,10 @@ import {
 import { createAuroraFeed, createSpaceWeatherCard } from "./lib/aurora.js";
 import { createSkyClarityFeed, createSkyClarityCard } from "./lib/skyclarity.js";
 import { createStargazeScoreCard } from "./lib/stargazescore.js";
+import {
+  alphaHeadingToFacingBearing,
+  createOrientationController
+} from "./lib/orientation.js";
 
 const REFRESH_INTERVAL_MS = 30000;
 const MINUTE_MS = 60000;
@@ -1333,6 +1337,25 @@ function bootstrapSkyClarity(doc, getTime) {
   return { card: createSkyClarityCard({ doc, feed, getTime }), feed };
 }
 
+function bootstrapOrientation(doc, skyView) {
+  if (!skyView || !doc.getElementById("look-up-trigger")) return null;
+  let headingBeforeCompass = null;
+  return createOrientationController(doc, {
+    onReading(reading) {
+      if (reading) {
+        if (headingBeforeCompass === null) headingBeforeCompass = skyView.getHeading();
+        const bearing = alphaHeadingToFacingBearing(reading.alphaHeadingDeg);
+        if (bearing !== null) skyView.setHeading(bearing);
+        return;
+      }
+      if (headingBeforeCompass !== null) {
+        skyView.setHeading(headingBeforeCompass);
+        headingBeforeCompass = null;
+      }
+    }
+  });
+}
+
 export function initApp(doc = document) {
   const win = doc.defaultView;
   if (!win) return null;
@@ -1390,6 +1413,7 @@ export function initApp(doc = document) {
   timeControl = createTimeControl(doc, {
     onAnnounce: (message) => announceToRegion(doc, win, message)
   });
+  const orientation = bootstrapOrientation(doc, sky);
 
   let cachedObserver = null;
   function applyLocationToTimeControl(record) {
@@ -1432,7 +1456,7 @@ export function initApp(doc = document) {
     });
   }
 
-  return { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet, spaceWeather, skyClarity, stargazeScore };
+  return { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet, spaceWeather, skyClarity, stargazeScore, orientation };
 }
 
 if (

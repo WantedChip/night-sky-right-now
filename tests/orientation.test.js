@@ -1,0 +1,476 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  COMPASS_BUTTON_LABEL,
+  COMPASS_ACTIVE_LABEL,
+  ORIENTATION_UNSUPPORTED_MESSAGE,
+  ORIENTATION_DENIED_MESSAGE,
+  STREAM_TIMEOUT_MS,
+  TOAST_DURATION_MS,
+  MAX_VISIBLE_TOASTS,
+  normalizeBearing,
+  alphaHeadingToFacingBearing,
+  clampElevationPitch,
+  readDeviceAlphaHeading,
+  isDeviceOrientationSupported,
+  requestsPermission,
+  createOrientationController
+} from "../public/lib/orientation.js";
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function createElementStub(tag = "div", overrides = {}) {
+  const listeners = new Map();
+  const attributes = new Map();
+  const classes = new Set();
+  const element = {
+    tagName: String(tag).toUpperCase(),
+    textContent: "",
+    className: "",
+    disabled: false,
+    parentElement: null,
+    classList: {
+      add(...names) {
+        for (const name of names) classes.add(name);
+      },
+      remove(...names) {
+        for (const name of names) classes.delete(name);
+      },
+      toggle(name, force) {
+        const next = force === undefined ? !classes.has(name) : Boolean(force);
+        if (next) classes.add(name);
+        else classes.delete(name);
+        return next;
+      },
+      contains: (name) => classes.has(name)
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const arr = listeners.get(type) || [];
+      const index = arr.indexOf(fn);
+      if (index >= 0) arr.splice(index, 1);
+    },
+    setAttribute(name, value) {
+      attributes.set(name, String(value));
+    },
+    getAttribute(name) {
+      return attributes.has(name) ? attributes.get(name) : null;
+    },
+    remove() {
+      if (element.parentElement && typeof element.parentElement.__removeChild === "function") {
+        element.parentElement.__removeChild(element);
+      }
+    },
+    fire(type, detail) {
+      for (const fn of [...(listeners.get(type) || [])]) {
+        fn(detail === undefined ? {} : detail);
+      }
+    },
+    __listeners: listeners,
+    __classes: classes
+  };
+  return Object.assign(element, overrides);
+}
+
+function createToastContainerStub() {
+  const element = createElementStub("div");
+  const children = [];
+  element.appendChild = (child) => {
+    child.parentElement = element;
+    children.push(child);
+    return child;
+  };
+  element.__removeChild = (child) => {
+    const index = children.indexOf(child);
+    if (index >= 0) children.splice(index, 1);
+    child.parentElement = null;
+  };
+  Object.defineProperty(element, "childElementCount", {
+    get: () => children.length
+  });
+  element.__children = children;
+  return element;
+}
+
+function createWindowStub({ deviceOrientationEvent, maxTouchPoints = 0 } = {}) {
+  const listeners = new Map();
+  const win = {
+    navigator: { maxTouchPoints },
+    DeviceOrientationEvent: deviceOrientationEvent,
+    setTimeout(handler, ms) {
+      return setTimeout(handler, ms);
+    },
+    clearTimeout(id) {
+      clearTimeout(id);
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const arr = listeners.get(type) || [];
+      const index = arr.indexOf(fn);
+      if (index >= 0) arr.splice(index, 1);
+    },
+    dispatch(type, detail) {
+      for (const fn of [...(listeners.get(type) || [])]) {
+        fn(detail === undefined ? {} : detail);
+      }
+    },
+    listenerCount(type) {
+      return (listeners.get(type) || []).length;
+    }
+  };
+  return win;
+}
+
+function createEnvironment({ deviceOrientationEvent, maxTouchPoints } = {}, options = {}) {
+  const win = createWindowStub({ deviceOrientationEvent, maxTouchPoints });
+  const button = createElementStub("button", { disabled: true });
+  button.setAttribute("aria-pressed", "false");
+  const label = createElementStub("span");
+  label.textContent = COMPASS_BUTTON_LABEL;
+  const toastContainer = createToastContainerStub();
+  const doc = {
+    defaultView: win,
+    getElementById: (id) =>
+      id === "look-up-trigger"
+        ? button
+        : id === "look-up-trigger-label"
+          ? label
+          : id === "toast-container"
+            ? toastContainer
+            : null,
+    createElement: (tag) => createElementStub(tag)
+  };
+  const readings = [];
+  const controllerOptions = {
+    onReading: (reading) => readings.push(reading),
+    toastDurationMs: 15,
+    toastLeaveMs: 5,
+    ...options
+  };
+  return { win, button, label, toastContainer, doc, readings, controllerOptions };
+}
+
+test("orientation copy and constants are pinned to the phase contract", () => {
+  assert.equal(COMPASS_BUTTON_LABEL, "[ 🧭 Look Up ]");
+  assert.equal(COMPASS_ACTIVE_LABEL, "[ 🧭 Exit Compass ]");
+  assert.equal(
+    ORIENTATION_UNSUPPORTED_MESSAGE,
+    "Orientation sensor not available on this device. Drag canvas to explore."
+  );
+  assert.equal(
+    ORIENTATION_DENIED_MESSAGE,
+    "Sensor access denied. Enable in Safari settings or use touch drag."
+  );
+  assert.equal(STREAM_TIMEOUT_MS, 2500);
+  assert.equal(TOAST_DURATION_MS, 4200);
+  assert.equal(MAX_VISIBLE_TOASTS, 3);
+});
+
+test("normalizeBearing wraps into [0,360) and rejects non-finite input", () => {
+  assert.equal(normalizeBearing(0), 0);
+  assert.equal(normalizeBearing(370), 10);
+  assert.equal(normalizeBearing(-10), 350);
+  assert.equal(normalizeBearing(360), 0);
+  assert.equal(normalizeBearing(-720), 0);
+  assert.equal(normalizeBearing(Number.NaN), null);
+  assert.equal(normalizeBearing("nope"), null);
+});
+
+test("alphaHeadingToFacingBearing inverts the counter-clockwise alpha frame into a clockwise facing bearing", () => {
+  assert.equal(alphaHeadingToFacingBearing(270), 90);
+  assert.equal(alphaHeadingToFacingBearing(90), 270);
+  assert.equal(alphaHeadingToFacingBearing(0), 0);
+  assert.equal(alphaHeadingToFacingBearing(455), 265);
+  assert.equal(alphaHeadingToFacingBearing(Number.NaN), null);
+});
+
+test("clampElevationPitch maps beta onto elevation-above-horizon clamped to [-90,+90]", () => {
+  assert.equal(clampElevationPitch(90), 0);
+  assert.equal(clampElevationPitch(45), 45);
+  assert.equal(clampElevationPitch(0), 90);
+  assert.equal(clampElevationPitch(135), -45);
+  assert.equal(clampElevationPitch(181), -90);
+  assert.equal(clampElevationPitch(-180), 90);
+  assert.equal(clampElevationPitch(null), null);
+  assert.ok(clampElevationPitch(12.3) > 77.6 && clampElevationPitch(12.3) < 77.8);
+});
+
+test("readDeviceAlphaHeading prefers webkitCompassHeading and gates alpha on the absolute flag", () => {
+  assert.equal(readDeviceAlphaHeading({ webkitCompassHeading: 20 }), 340);
+  assert.equal(readDeviceAlphaHeading({ webkitCompassHeading: 0 }), 0);
+  assert.equal(readDeviceAlphaHeading({ webkitCompassHeading: -90 }), 90);
+  assert.equal(readDeviceAlphaHeading({ absolute: true, alpha: 270 }), 270);
+  assert.equal(readDeviceAlphaHeading({ absolute: false, alpha: 100 }), null);
+  assert.equal(readDeviceAlphaHeading({ alpha: 100 }), null);
+  assert.equal(readDeviceAlphaHeading({}), null);
+  assert.equal(readDeviceAlphaHeading(null), null);
+  assert.equal(readDeviceAlphaHeading({ webkitCompassHeading: 10, absolute: true, alpha: 200 }), 350);
+  assert.equal(readDeviceAlphaHeading({ webkitCompassHeading: "bad", absolute: true, alpha: 200 }), 200);
+});
+
+test("support and permission-model detection follow the iOS 13+ dual-path split", () => {
+  assert.equal(isDeviceOrientationSupported(undefined), false);
+  assert.equal(isDeviceOrientationSupported({}), false);
+  assert.equal(isDeviceOrientationSupported({ DeviceOrientationEvent: {} }), true);
+  assert.equal(requestsPermission(undefined), false);
+  assert.equal(requestsPermission({ DeviceOrientationEvent: {} }), false);
+  assert.equal(
+    requestsPermission({ DeviceOrientationEvent: { requestPermission: () => {} } }),
+    true
+  );
+});
+
+test("controller returns null when the instrument shell is incomplete", () => {
+  const full = createEnvironment({});
+  assert.notEqual(createOrientationController(full.doc, full.controllerOptions), null);
+
+  const noContainer = createEnvironment({});
+  noContainer.doc.getElementById = () => null;
+  assert.equal(createOrientationController(noContainer.doc, {}), null);
+
+  const noWindow = { defaultView: null, getElementById: () => createElementStub("button") };
+  assert.equal(createOrientationController(noWindow, {}), null);
+});
+
+test("controller enables the Look Up button at boot without activating it", () => {
+  const env = createEnvironment({ deviceOrientationEvent: undefined });
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+  assert.equal(controller.isActive(), false);
+  assert.equal(env.button.disabled, false);
+  assert.equal(env.label.textContent, COMPASS_BUTTON_LABEL);
+  assert.equal(env.button.getAttribute("aria-pressed"), "false");
+  controller.destroy();
+});
+
+test("desktop without DeviceOrientationEvent shows the unsupported toast and never attaches listeners", () => {
+  const env = createEnvironment({ deviceOrientationEvent: undefined });
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  env.button.fire("click");
+
+  assert.equal(controller.isActive(), false);
+  assert.equal(env.toastContainer.childElementCount, 1);
+  assert.equal(env.toastContainer.__children[0].textContent, ORIENTATION_UNSUPPORTED_MESSAGE);
+  assert.equal(env.win.listenerCount("deviceorientation"), 0);
+  assert.equal(env.win.listenerCount("deviceorientationabsolute"), 0);
+  controller.destroy();
+});
+
+test("android path attaches listeners immediately and streams normalized angles until exit", async () => {
+  const env = createEnvironment({ deviceOrientationEvent: {}, maxTouchPoints: 5 });
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  env.button.fire("click");
+
+  assert.equal(controller.isActive(), true);
+  assert.equal(env.button.getAttribute("aria-pressed"), "true");
+  assert.ok(env.button.__classes.has("is-active"));
+  assert.equal(env.label.textContent, COMPASS_ACTIVE_LABEL);
+  assert.equal(env.win.listenerCount("deviceorientation"), 1);
+  assert.equal(env.win.listenerCount("deviceorientationabsolute"), 1);
+
+  env.win.dispatch("deviceorientationabsolute", { absolute: true, alpha: 270, beta: 45 });
+  env.win.dispatch("deviceorientation", { webkitCompassHeading: 20, beta: 90 });
+  env.win.dispatch("deviceorientation", { alpha: 100 });
+  env.win.dispatch("deviceorientation", {});
+
+  await delay(1);
+
+  assert.deepEqual(env.readings[0], { alphaHeadingDeg: 270, pitchDeg: 45 });
+  assert.deepEqual(env.readings[1], { alphaHeadingDeg: 340, pitchDeg: 0 });
+  assert.equal(env.readings.length, 2);
+
+  controller.deactivate();
+
+  assert.equal(controller.isActive(), false);
+  assert.equal(env.button.getAttribute("aria-pressed"), "false");
+  assert.ok(!env.button.__classes.has("is-active"));
+  assert.equal(env.label.textContent, COMPASS_BUTTON_LABEL);
+  assert.equal(env.win.listenerCount("deviceorientation"), 0);
+  assert.equal(env.win.listenerCount("deviceorientationabsolute"), 0);
+  assert.equal(env.readings[env.readings.length - 1], null);
+
+  env.win.dispatch("deviceorientationabsolute", { absolute: true, alpha: 10, beta: 0 });
+  await delay(1);
+  assert.equal(env.readings.length, 3);
+
+  controller.destroy();
+});
+
+test("iOS path calls requestPermission synchronously inside the gesture and activates on granted", async () => {
+  let permissionCalls = 0;
+  const fakePermissionApi = class {
+    static requestPermission() {
+      permissionCalls += 1;
+      return Promise.resolve("granted");
+    }
+  };
+  const env = createEnvironment({ deviceOrientationEvent: fakePermissionApi });
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  env.button.fire("click");
+  assert.equal(permissionCalls, 1);
+  assert.equal(env.button.disabled, true);
+
+  await delay(1);
+
+  assert.equal(permissionCalls, 1);
+  assert.equal(env.button.disabled, false);
+  assert.equal(controller.isActive(), true);
+  assert.equal(env.label.textContent, COMPASS_ACTIVE_LABEL);
+  assert.equal(env.win.listenerCount("deviceorientationabsolute"), 1);
+
+  env.win.dispatch("deviceorientation", { webkitCompassHeading: 180, beta: 30 });
+  await delay(1);
+  assert.deepEqual(env.readings[0], { alphaHeadingDeg: 180, pitchDeg: 60 });
+
+  controller.destroy();
+});
+
+test("iOS denial shows guidance copy without attaching listeners", async () => {
+  const fakePermissionApi = class {
+    static requestPermission() {
+      return Promise.resolve("denied");
+    }
+  };
+  const env = createEnvironment({ deviceOrientationEvent: fakePermissionApi });
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  env.button.fire("click");
+  await delay(1);
+
+  assert.equal(controller.isActive(), false);
+  assert.equal(env.button.disabled, false);
+  assert.equal(env.toastContainer.childElementCount, 1);
+  assert.equal(env.toastContainer.__children[0].textContent, ORIENTATION_DENIED_MESSAGE);
+  assert.equal(env.win.listenerCount("deviceorientation"), 0);
+  controller.destroy();
+});
+
+test("iOS requestPermission rejection is treated as denial guidance", async () => {
+  const fakePermissionApi = class {
+    static requestPermission() {
+      return Promise.reject(new Error("NotAllowedError"));
+    }
+  };
+  const env = createEnvironment({ deviceOrientationEvent: fakePermissionApi });
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  env.button.fire("click");
+  await delay(1);
+
+  assert.equal(controller.isActive(), false);
+  assert.equal(env.toastContainer.childElementCount, 1);
+  assert.equal(env.toastContainer.__children[0].textContent, ORIENTATION_DENIED_MESSAGE);
+  controller.destroy();
+});
+
+test("repeated clicks while the permission dialog is pending are ignored", async () => {
+  let resolvePermission = null;
+  const fakePermissionApi = class {
+    static requestPermission() {
+      return new Promise((resolve) => {
+        resolvePermission = resolve;
+      });
+    }
+  };
+  const env = createEnvironment({ deviceOrientationEvent: fakePermissionApi });
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  env.button.fire("click");
+  env.button.fire("click");
+  assert.equal(resolvePermission !== null, true);
+  resolvePermission("granted");
+  await delay(1);
+
+  assert.equal(controller.isActive(), true);
+  assert.equal(env.win.listenerCount("deviceorientation"), 1);
+  controller.destroy();
+});
+
+test("silent sensors deactivate via watchdog with the unsupported toast", async () => {
+  const env = createEnvironment(
+    { deviceOrientationEvent: {} },
+    { streamTimeoutMs: 20, toastDurationMs: 500 }
+  );
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  env.button.fire("click");
+  assert.equal(controller.isActive(), true);
+
+  await delay(60);
+
+  assert.equal(controller.isActive(), false);
+  assert.equal(env.button.getAttribute("aria-pressed"), "false");
+  assert.equal(env.toastContainer.childElementCount, 1);
+  assert.equal(env.toastContainer.__children[0].textContent, ORIENTATION_UNSUPPORTED_MESSAGE);
+  assert.equal(env.readings[env.readings.length - 1], null);
+  controller.destroy();
+});
+
+test("a usable reading disarms the watchdog so live streams survive it", async () => {
+  const env = createEnvironment({ deviceOrientationEvent: {} }, { streamTimeoutMs: 20 });
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  env.button.fire("click");
+  env.win.dispatch("deviceorientationabsolute", { absolute: true, alpha: 350, beta: 80 });
+  await delay(60);
+
+  assert.equal(controller.isActive(), true);
+  assert.deepEqual(env.readings[0], { alphaHeadingDeg: 350, pitchDeg: 10 });
+  assert.equal(env.toastContainer.childElementCount, 0);
+  controller.destroy();
+});
+
+test("destroy tears down listeners, timers and restores the shipped button state", async () => {
+  const env = createEnvironment({ deviceOrientationEvent: {} });
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  env.button.fire("click");
+  env.win.dispatch("deviceorientationabsolute", { absolute: true, alpha: 100, beta: 10 });
+
+  controller.destroy();
+
+  assert.equal(controller.isActive(), false);
+  assert.equal(env.button.disabled, true);
+  assert.equal(env.win.listenerCount("deviceorientation"), 0);
+  assert.equal(env.win.listenerCount("deviceorientationabsolute"), 0);
+
+  env.win.dispatch("deviceorientationabsolute", { absolute: true, alpha: 200, beta: 10 });
+  await delay(40);
+
+  assert.equal(env.readings.length, 2);
+  assert.equal(env.readings[1], null);
+
+  controller.destroy();
+});
+
+test("toast stack caps concurrent toasts at MAX_VISIBLE_TOASTS", async () => {
+  const env = createEnvironment(
+    { deviceOrientationEvent: undefined },
+    { toastDurationMs: 400 }
+  );
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  for (let i = 0; i < MAX_VISIBLE_TOASTS + 3; i++) {
+    env.button.fire("click");
+  }
+
+  await delay(40);
+
+  assert.equal(env.toastContainer.childElementCount, MAX_VISIBLE_TOASTS);
+  assert.equal(
+    env.toastContainer.__children.every((el) => el.textContent === ORIENTATION_UNSUPPORTED_MESSAGE),
+    true
+  );
+  controller.destroy();
+});

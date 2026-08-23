@@ -1695,5 +1695,67 @@ main > .empty-note {
   background-color: var(--color-surface-active);
 }
 
+.btn.is-active {
+  color: var(--color-aurora-cyan);
+  border-color: color-mix(in srgb, var(--color-aurora-cyan) 45%, var(--color-border-subtle));
+  background-color: color-mix(in srgb, var(--color-aurora-cyan) 12%, var(--color-surface-active));
+}
+
+.toast-container {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--space-6) + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  width: max-content;
+  max-width: calc(100vw - 2 * var(--space-4));
+  pointer-events: none;
+}
+
+.toast {
+  padding: var(--space-2) var(--space-4);
+  background-color: var(--color-surface-elevated);
+  border: var(--hairline) solid var(--color-border-default);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  font-family: var(--font-body);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.45;
+  text-align: center;
+  box-shadow: 0 8px 24px rgba(3, 6, 12, 0.55);
+  animation: toast-in var(--motion-base) var(--motion-ease-out) both;
+}
+
+.toast.is-leaving {
+  animation: toast-out var(--motion-base) var(--motion-ease-out) both;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes toast-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+  }
+}
+
 
 
