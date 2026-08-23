@@ -9,9 +9,14 @@ import {
   STREAM_TIMEOUT_MS,
   TOAST_DURATION_MS,
   MAX_VISIBLE_TOASTS,
+  EMA_SMOOTHING_ALPHA,
   normalizeBearing,
   alphaHeadingToFacingBearing,
   clampElevationPitch,
+  clampRollDegrees,
+  shortestAngularDelta,
+  emaSmoothAngle,
+  emaSmoothValue,
   readDeviceAlphaHeading,
   isDeviceOrientationSupported,
   requestsPermission,
@@ -285,9 +290,12 @@ test("android path attaches listeners immediately and streams normalized angles 
 
   await delay(1);
 
-  assert.deepEqual(env.readings[0], { alphaHeadingDeg: 270, pitchDeg: 45 });
-  assert.deepEqual(env.readings[1], { alphaHeadingDeg: 340, pitchDeg: 0 });
+  assert.deepEqual(env.readings[0], { alphaHeadingDeg: 270, pitchDeg: 45, rollDeg: null });
   assert.equal(env.readings.length, 2);
+  const second = env.readings[1];
+  assert.ok(Math.abs(second.alphaHeadingDeg - 280.5) < 1e-9, `heading ${second.alphaHeadingDeg} != 280.5`);
+  assert.ok(Math.abs(second.pitchDeg - 38.25) < 1e-9, `pitch ${second.pitchDeg} != 38.25`);
+  assert.equal(second.rollDeg, null);
 
   controller.deactivate();
 
@@ -331,7 +339,7 @@ test("iOS path calls requestPermission synchronously inside the gesture and acti
 
   env.win.dispatch("deviceorientation", { webkitCompassHeading: 180, beta: 30 });
   await delay(1);
-  assert.deepEqual(env.readings[0], { alphaHeadingDeg: 180, pitchDeg: 60 });
+  assert.deepEqual(env.readings[0], { alphaHeadingDeg: 180, pitchDeg: 60, rollDeg: null });
 
   controller.destroy();
 });
@@ -426,7 +434,7 @@ test("a usable reading disarms the watchdog so live streams survive it", async (
   await delay(60);
 
   assert.equal(controller.isActive(), true);
-  assert.deepEqual(env.readings[0], { alphaHeadingDeg: 350, pitchDeg: 10 });
+  assert.deepEqual(env.readings[0], { alphaHeadingDeg: 350, pitchDeg: 10, rollDeg: null });
   assert.equal(env.toastContainer.childElementCount, 0);
   controller.destroy();
 });
@@ -472,5 +480,117 @@ test("toast stack caps concurrent toasts at MAX_VISIBLE_TOASTS", async () => {
     env.toastContainer.__children.every((el) => el.textContent === ORIENTATION_UNSUPPORTED_MESSAGE),
     true
   );
+  controller.destroy();
+});
+
+test("EMA damping constants and helpers are pinned to the phase contract", () => {
+  assert.equal(EMA_SMOOTHING_ALPHA, 0.15);
+  assert.equal(typeof shortestAngularDelta, "function");
+  assert.equal(typeof emaSmoothAngle, "function");
+  assert.equal(typeof emaSmoothValue, "function");
+});
+
+test("shortestAngularDelta resolves the signed shortest path across the 0/360 seam", () => {
+  assert.equal(shortestAngularDelta(0, 10), 10);
+  assert.equal(shortestAngularDelta(10, 0), -10);
+  assert.equal(shortestAngularDelta(350, 10), 20);
+  assert.equal(shortestAngularDelta(10, 350), -20);
+  assert.equal(shortestAngularDelta(0, 359), -1);
+  assert.equal(shortestAngularDelta(359, 1), 2);
+  assert.equal(shortestAngularDelta(180, -180), 0);
+  assert.equal(shortestAngularDelta(0, 180), 180);
+  assert.equal(shortestAngularDelta(-90, 90), 180);
+  assert.equal(shortestAngularDelta(45, 45), 0);
+  assert.equal(shortestAngularDelta(-720, 720), 0);
+  assert.equal(shortestAngularDelta(Number.NaN, 10), null);
+  assert.equal(shortestAngularDelta(10, Number.NaN), null);
+  assert.equal(shortestAngularDelta("bad", 10), null);
+});
+
+test("emaSmoothAngle seeds from the first sample then damps along the shortest arc", () => {
+  assert.equal(emaSmoothAngle(null, 270), 270);
+  const seeded = emaSmoothAngle(350, 1);
+  assert.ok(Math.abs(seeded - (350 + EMA_SMOOTHING_ALPHA * 11)) < 1e-9, `got ${seeded}`);
+  const acrossSeam = emaSmoothAngle(359.4, 0.6);
+  assert.ok(acrossSeam > 359 && acrossSeam < 360, `seam crossing spun to ${acrossSeam}`);
+  assert.ok(Math.abs(emaSmoothAngle(100, 200, 1) - 200) < 1e-9, "alpha=1 must track the raw angle");
+  assert.equal(emaSmoothAngle(100, Number.NaN), null);
+  assert.equal(emaSmoothAngle(undefined, 90), 90);
+});
+
+test("repeated EMA iterations converge on the target without rotational spin artifacts", () => {
+  let smoothed = 350;
+  for (let i = 0; i < 400; i++) {
+    const next = emaSmoothAngle(smoothed, 10);
+    assert.ok(next !== null);
+    const delta = shortestAngularDelta(smoothed, next);
+    assert.ok(delta >= 0, `filter reversed direction at step ${i}: ${smoothed} -> ${next}`);
+    assert.ok(delta <= EMA_SMOOTHING_ALPHA * 20 + 1e-9, `overshot the alpha budget at step ${i}`);
+    smoothed = next;
+  }
+  assert.ok(Math.abs(((smoothed - 10 + 540) % 360) - 180) < 0.01, `did not converge: ${smoothed}`);
+});
+
+test("emaSmoothValue blends linear channels and propagates nulls", () => {
+  assert.equal(emaSmoothValue(null, 45), 45);
+  const blended = emaSmoothValue(45, 0);
+  assert.ok(Math.abs(blended - 38.25) < 1e-9, `got ${blended}`);
+  assert.equal(emaSmoothValue(Number.NaN, 5), 5);
+  assert.equal(emaSmoothValue(undefined, 5), 5);
+  assert.equal(emaSmoothValue(5, Number.NaN), null);
+});
+
+test("clampRollDegrees clamps gamma into [-90,+90] with explicit null guards", () => {
+  assert.equal(clampRollDegrees(0), 0);
+  assert.equal(clampRollDegrees(45), 45);
+  assert.equal(clampRollDegrees(-135), -90);
+  assert.equal(clampRollDegrees(120), 90);
+  assert.equal(clampRollDegrees(null), null);
+  assert.equal(clampRollDegrees(undefined), null);
+  assert.equal(clampRollDegrees(Number.NaN), null);
+});
+
+test("streamed sensor readings are damped per channel with independent seeding", async () => {
+  const env = createEnvironment({ deviceOrientationEvent: {} }, { streamTimeoutMs: 500 });
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  env.button.fire("click");
+  env.win.dispatch("deviceorientationabsolute", { absolute: true, alpha: 100, gamma: 40 });
+  await delay(1);
+
+  assert.deepEqual(env.readings[0], { alphaHeadingDeg: 100, pitchDeg: null, rollDeg: 40 });
+
+  env.win.dispatch("deviceorientationabsolute", { absolute: true, alpha: 110, beta: 90, gamma: 40 });
+  await delay(1);
+
+  assert.equal(env.readings.length, 2);
+  assert.ok(Math.abs(env.readings[1].alphaHeadingDeg - 101.5) < 1e-9);
+  assert.equal(env.readings[1].pitchDeg, 0);
+  assert.ok(Math.abs(env.readings[1].rollDeg - 40) < 1e-9);
+
+  controller.destroy();
+});
+
+test("the EMA filter state resets between activations so re-entry starts undamped", async () => {
+  const env = createEnvironment({ deviceOrientationEvent: {} }, { streamTimeoutMs: 500 });
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  env.button.fire("click");
+  env.win.dispatch("deviceorientationabsolute", { absolute: true, alpha: 100, beta: 80 });
+  env.win.dispatch("deviceorientationabsolute", { absolute: true, alpha: 110, beta: 80 });
+  await delay(1);
+  assert.equal(env.readings.length, 2);
+  assert.ok(env.readings[1].alphaHeadingDeg < 110, "second reading should lag behind the raw value");
+
+  controller.deactivate();
+  controller.activate();
+
+  env.win.dispatch("deviceorientationabsolute", { absolute: true, alpha: 42, beta: 42 });
+  await delay(1);
+
+  assert.equal(env.readings.length, 4);
+  assert.equal(env.readings[2], null);
+  assert.deepEqual(env.readings[3], { alphaHeadingDeg: 42, pitchDeg: 48, rollDeg: null });
+
   controller.destroy();
 });

@@ -8,8 +8,10 @@ export const STREAM_TIMEOUT_MS = 2500;
 export const TOAST_DURATION_MS = 4200;
 export const TOAST_LEAVE_MS = 220;
 export const MAX_VISIBLE_TOASTS = 3;
+export const EMA_SMOOTHING_ALPHA = 0.15;
 
 const FULL_TURN_DEG = 360;
+const HALF_TURN_DEG = 180;
 const HORIZONTAL_BETA_DEG = 90;
 const PITCH_LIMIT_DEG = 90;
 
@@ -30,6 +32,48 @@ export function clampElevationPitch(betaDegrees) {
   const beta = Number(betaDegrees);
   if (!Number.isFinite(beta)) return null;
   return Math.min(PITCH_LIMIT_DEG, Math.max(-PITCH_LIMIT_DEG, HORIZONTAL_BETA_DEG - beta));
+}
+
+export function clampRollDegrees(gammaDegrees) {
+  if (gammaDegrees === null || gammaDegrees === undefined) return null;
+  const gamma = Number(gammaDegrees);
+  if (!Number.isFinite(gamma)) return null;
+  return Math.min(PITCH_LIMIT_DEG, Math.max(-PITCH_LIMIT_DEG, gamma));
+}
+
+export function shortestAngularDelta(fromDegrees, toDegrees) {
+  const from = Number(fromDegrees);
+  const to = Number(toDegrees);
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return null;
+  let delta = (to - from) % FULL_TURN_DEG;
+  if (delta > HALF_TURN_DEG) delta -= FULL_TURN_DEG;
+  else if (delta <= -HALF_TURN_DEG) delta += FULL_TURN_DEG;
+  return delta === 0 ? 0 : delta;
+}
+
+function resolveAlpha(alpha) {
+  const numeric = Number(alpha);
+  if (!Number.isFinite(numeric)) return EMA_SMOOTHING_ALPHA;
+  return Math.min(1, Math.max(0, numeric));
+}
+
+export function emaSmoothAngle(previousDegrees, currentDegrees, alpha = EMA_SMOOTHING_ALPHA) {
+  const current = normalizeBearing(currentDegrees);
+  if (current === null) return null;
+  if (previousDegrees === null || previousDegrees === undefined) return current;
+  const previous = normalizeBearing(previousDegrees);
+  if (previous === null) return current;
+  const delta = shortestAngularDelta(previous, current);
+  return normalizeBearing(previous + resolveAlpha(alpha) * delta);
+}
+
+export function emaSmoothValue(previousDegrees, currentDegrees, alpha = EMA_SMOOTHING_ALPHA) {
+  const current = Number(currentDegrees);
+  if (!Number.isFinite(current)) return null;
+  if (previousDegrees === null || previousDegrees === undefined) return current;
+  const previous = Number(previousDegrees);
+  if (!Number.isFinite(previous)) return current;
+  return previous + resolveAlpha(alpha) * (current - previous);
 }
 
 export function readDeviceAlphaHeading(event) {
@@ -73,7 +117,21 @@ export function createOrientationController(doc, options = {}) {
   const onReading = typeof options.onReading === "function" ? options.onReading : () => {};
 
   const state = { active: false, activating: false, streamTimer: null, destroyed: false };
+  const emaFilter = { heading: null, pitch: null, roll: null };
   const liveToasts = [];
+
+  function resetEmaFilter() {
+    emaFilter.heading = null;
+    emaFilter.pitch = null;
+    emaFilter.roll = null;
+  }
+
+  function dampChannel(key, raw, smooth) {
+    if (raw === null) return null;
+    const smoothed = emaFilter[key] === null ? raw : smooth(emaFilter[key], raw);
+    emaFilter[key] = smoothed;
+    return smoothed;
+  }
 
   function showToast(message) {
     while (liveToasts.length >= MAX_VISIBLE_TOASTS) {
@@ -106,11 +164,16 @@ export function createOrientationController(doc, options = {}) {
 
   function handleSensorEvent(event) {
     if (!state.active || state.destroyed) return;
-    const alphaHeadingDeg = readDeviceAlphaHeading(event);
-    const pitchDeg = clampElevationPitch(event ? event.beta : null);
-    if (alphaHeadingDeg === null && pitchDeg === null) return;
+    const rawHeading = readDeviceAlphaHeading(event);
+    const rawPitch = clampElevationPitch(event ? event.beta : null);
+    const rawRoll = clampRollDegrees(event ? event.gamma : null);
+    if (rawHeading === null && rawPitch === null && rawRoll === null) return;
     cancelStreamWatchdog();
-    onReading({ alphaHeadingDeg, pitchDeg });
+    onReading({
+      alphaHeadingDeg: dampChannel("heading", rawHeading, emaSmoothAngle),
+      pitchDeg: dampChannel("pitch", rawPitch, emaSmoothValue),
+      rollDeg: dampChannel("roll", rawRoll, emaSmoothValue)
+    });
   }
 
   function armStreamWatchdog() {
@@ -139,6 +202,7 @@ export function createOrientationController(doc, options = {}) {
   function activate() {
     if (state.active || state.destroyed) return;
     state.active = true;
+    resetEmaFilter();
     win.addEventListener("deviceorientation", handleSensorEvent);
     win.addEventListener("deviceorientationabsolute", handleSensorEvent);
     syncButton();
@@ -151,6 +215,7 @@ export function createOrientationController(doc, options = {}) {
     win.removeEventListener("deviceorientation", handleSensorEvent);
     win.removeEventListener("deviceorientationabsolute", handleSensorEvent);
     cancelStreamWatchdog();
+    resetEmaFilter();
     syncButton();
     onReading(null);
   }

@@ -53,12 +53,27 @@ const CONSTELLATION_FONT_SIZE_PX = 9;
 export const TAP_PROXIMITY_RADIUS_PX = 32;
 export const TOUCH_SLOP_PX = 10;
 export const RETICLE_ANIMATION_MS = 350;
+export const TARGET_LOCK_RADIUS_DEG = 15;
 const RETICLE_BRACKET_HALF_PX = 14;
 const RETICLE_START_SCALE = 2.6;
 const RETICLE_ARM_RATIO = 0.42;
 const RETICLE_LABEL_GAP_PX = 8;
 const RETICLE_LINE_WIDTH = 2;
 const RETICLE_LABEL_ALPHA = 0.95;
+const LOCK_CROSSHAIR_SCALE = 1.45;
+const LOCK_GLOW_WIDTH_PX = 9;
+const LOCK_BRACKET_HALF_PX = 11;
+const LOCK_TAG_FONT_SIZE_PX = 11;
+const LOCK_TAG_GAP_PX = 12;
+const CROSSHAIR_ARM_PX = 16;
+const CROSSHAIR_GAP_PX = 7;
+const CROSSHAIR_RING_RADIUS_PX = 22;
+const VIEWFINDER_PX_PER_DEG_RATIO = 1 / 60;
+const VIEWFINDER_OFFSET_LIMIT_RATIO = 1.02;
+const HORIZON_LINE_HALF_LENGTH_RATIO = 0.62;
+const HORIZON_TICK_HEIGHT_PX = 6;
+const HUD_TELEMETRY_ALPHA = 0.9;
+const AURORA_CYAN_FALLBACK_RGB = [0, 210, 255];
 const RADIANT_BURST_ARM_COUNT = 8;
 const RADIANT_BURST_INNER_PX = 3.5;
 const RADIANT_BURST_LONG_ARM_PX = 12;
@@ -159,6 +174,78 @@ export function pickTapTarget(candidates, x, y, radiusPx = TAP_PROXIMITY_RADIUS_
     }
   }
   return best;
+}
+
+export function pickTargetLock(candidates, azimuthDeg, altitudeDeg, radiusDeg = TARGET_LOCK_RADIUS_DEG) {
+  if (!Array.isArray(candidates)) return null;
+  if (!Number.isFinite(azimuthDeg) || !Number.isFinite(altitudeDeg)) return null;
+  if (!Number.isFinite(radiusDeg) || radiusDeg <= 0) return null;
+  let best = null;
+  let bestSeparation = Infinity;
+  for (const candidate of candidates) {
+    if (!candidate || !Number.isFinite(candidate.azimuth) || !Number.isFinite(candidate.altitude)) continue;
+    if (!Number.isFinite(candidate.magnitude)) continue;
+    if (candidate.altitude <= STAR_FADE_END_ALT_DEG) continue;
+    const separation = angularSeparationDeg(
+      azimuthDeg,
+      altitudeDeg,
+      candidate.azimuth,
+      candidate.altitude
+    );
+    if (separation === null || separation > radiusDeg) continue;
+    if (
+      !best ||
+      separation < bestSeparation ||
+      (separation === bestSeparation && candidate.magnitude < best.magnitude)
+    ) {
+      best = candidate;
+      bestSeparation = separation;
+    }
+  }
+  return best;
+}
+
+export function angularSeparationDeg(azimuthADeg, altitudeADeg, azimuthBDeg, altitudeBDeg) {
+  const a = horizontalVector(Number(azimuthADeg), Number(altitudeADeg));
+  const b = horizontalVector(Number(azimuthBDeg), Number(altitudeBDeg));
+  if (![a.x, a.y, a.z, b.x, b.y, b.z].every(Number.isFinite)) return null;
+  const dot = a.x * b.x + a.y * b.y + a.z * b.z;
+  return Math.acos(Math.max(-1, Math.min(1, dot))) * RAD2DEG;
+}
+
+function describeLockBrightness(magnitude) {
+  if (magnitude <= -2) return "Very Bright";
+  if (magnitude <= 0.5) return "Bright";
+  if (magnitude <= 2.5) return "Moderately Bright";
+  return "Faint";
+}
+
+export function composeTargetLockTag(name, visualMagnitude) {
+  const label = String(name || "").trim().toUpperCase();
+  if (!label) return "";
+  if (!Number.isFinite(Number(visualMagnitude))) {
+    return `\u{1F3AF} TARGET LOCKED: ${label}`;
+  }
+  return `\u{1F3AF} TARGET LOCKED: ${label} \u2014 ${describeLockBrightness(Number(visualMagnitude))} in View`;
+}
+
+export function validateCompassPose(pose) {
+  if (pose === null || pose === undefined) return null;
+  if (typeof pose !== "object" || Array.isArray(pose)) {
+    throw new TypeError("Compass pose must be an object with pitchDeg and rollDeg, or null.");
+  }
+  const pitch = Number(pose.pitchDeg);
+  const roll = Number(pose.rollDeg);
+  if (!Number.isFinite(pitch) || !Number.isFinite(roll)) {
+    throw new TypeError("Compass pose pitchDeg and rollDeg must be finite numbers.");
+  }
+  let wrappedRoll = roll % FULL_TURN_DEG;
+  if (wrappedRoll >= HALF_TURN_DEG) wrappedRoll -= FULL_TURN_DEG;
+  else if (wrappedRoll < -HALF_TURN_DEG) wrappedRoll += FULL_TURN_DEG;
+  return {
+    pitchDeg: Math.min(QUARTER_TURN_DEG, Math.max(-QUARTER_TURN_DEG, pitch)),
+    rollDeg: wrappedRoll
+  };
 }
 
 function horizontalVector(azimuthDeg, altitudeDeg) {
@@ -298,14 +385,17 @@ function readPalette(doc, win) {
     gold: token("--color-celestial-gold", "#f3c969"),
     amber: token("--color-celestial-amber", "#e5b842"),
     orange: token("--color-radiant-orange", "#fb923c"),
-    orbitCyan: token("--color-orbit-cyan", "#38bdf8")
+    orbitCyan: token("--color-orbit-cyan", "#38bdf8"),
+    auroraCyan: token("--color-aurora-cyan", "#00d2ff")
   };
   palette.goldRgb = parseHexColor(palette.gold, [243, 201, 105]);
   palette.amberRgb = parseHexColor(palette.amber, [229, 184, 66]);
   palette.orangeRgb = parseHexColor(palette.orange, [251, 146, 60]);
   palette.orbitCyanRgb = parseHexColor(palette.orbitCyan, [56, 189, 248]);
+  palette.auroraCyanRgb = parseHexColor(palette.auroraCyan, AURORA_CYAN_FALLBACK_RGB);
   palette.primaryRgb = parseHexColor(palette.textPrimary, [241, 245, 249]);
   palette.faintRgb = parseHexColor(palette.textFaint, [100, 116, 139]);
+  palette.mutedRgb = parseHexColor(palette.textMuted, [148, 163, 184]);
   return palette;
 }
 
@@ -422,7 +512,8 @@ export function createSkyView(canvas, hooks = {}) {
     reducedMotion: false,
     radiant: null,
     radiantHorizontal: null,
-    passTrack: null
+    passTrack: null,
+    compass: { active: false, pitchDeg: 0, rollDeg: 0, exitRequested: false }
   };
 
   const layout = {
@@ -1272,6 +1363,18 @@ export function createSkyView(canvas, hooks = {}) {
     if (detail && typeof hooks.onTargetSelect === "function") hooks.onTargetSelect(detail);
   }
 
+  function strokeCornerBrackets(x, y, half, arm) {
+    ctx.beginPath();
+    for (const [signX, signY] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      const cornerX = x + signX * half;
+      const cornerY = y + signY * half;
+      ctx.moveTo(cornerX - signX * arm, cornerY);
+      ctx.lineTo(cornerX, cornerY);
+      ctx.lineTo(cornerX, cornerY - signY * arm);
+    }
+    ctx.stroke();
+  }
+
   function drawReticle(view) {
     const core = resolveSelectionCore(state.selection);
     if (!core || core.altitude <= STAR_FADE_END_ALT_DEG || !layout.laidOut) return;
@@ -1303,16 +1406,7 @@ export function createSkyView(canvas, hooks = {}) {
     }
     ctx.strokeStyle = view.palette.gold;
     ctx.lineWidth = RETICLE_LINE_WIDTH;
-    const arm = half * RETICLE_ARM_RATIO;
-    ctx.beginPath();
-    for (const [signX, signY] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
-      const cornerX = x + signX * half;
-      const cornerY = y + signY * half;
-      ctx.moveTo(cornerX - signX * arm, cornerY);
-      ctx.lineTo(cornerX, cornerY);
-      ctx.lineTo(cornerX, cornerY - signY * arm);
-    }
-    ctx.stroke();
+    strokeCornerBrackets(x, y, half, half * RETICLE_ARM_RATIO);
     const label = `${core.displayName.toUpperCase()} \u00B7 MAG ${formatReticleMagnitude(core.magnitude)}`;
     ctx.font = `600 10px ${FONT_TELEMETRY}`;
     ctx.textAlign = "center";
@@ -1325,6 +1419,179 @@ export function createSkyView(canvas, hooks = {}) {
     if (!Number.isFinite(magnitude)) return "\u2014";
     const sign = magnitude < 0 ? "\u2212" : "+";
     return `${sign}${Math.abs(magnitude).toFixed(1)}`;
+  }
+
+  function formatSignedDegrees(value) {
+    const safe = Number.isFinite(value) ? value : 0;
+    const sign = safe < 0 ? "\u2212" : "+";
+    return `${sign}${Math.abs(safe).toFixed(1)}\u00B0`;
+  }
+
+  function resolveTargetLock(azimuthDeg, altitudeDeg) {
+    const bodyCandidates = [];
+    for (const body of state.bodies) {
+      bodyCandidates.push({
+        kind: "body",
+        name: body.name,
+        azimuth: body.azimuth,
+        altitude: body.altitude,
+        magnitude: body.magnitude
+      });
+    }
+    let lock = pickTargetLock(bodyCandidates, azimuthDeg, altitudeDeg);
+    if (!lock && state.catalog) {
+      const catalog = state.catalog;
+      let bestIndex = -1;
+      let bestSeparation = Infinity;
+      let bestMagnitude = Infinity;
+      for (let i = 0; i < catalog.count; i++) {
+        const altitude = catalog.altitudes[i];
+        if (altitude <= STAR_FADE_END_ALT_DEG) continue;
+        const separation = angularSeparationDeg(
+          azimuthDeg,
+          altitudeDeg,
+          catalog.azimuths[i],
+          altitude
+        );
+        if (separation === null || separation > TARGET_LOCK_RADIUS_DEG) continue;
+        const magnitude = catalog.magnitudes[i];
+        if (
+          bestIndex < 0 ||
+          separation < bestSeparation ||
+          (separation === bestSeparation && magnitude < bestMagnitude)
+        ) {
+          bestIndex = i;
+          bestSeparation = separation;
+          bestMagnitude = magnitude;
+        }
+      }
+      if (bestIndex >= 0) {
+        lock = {
+          kind: "star",
+          index: bestIndex,
+          name: starDisplayName(bestIndex),
+          azimuth: catalog.azimuths[bestIndex],
+          altitude: catalog.altitudes[bestIndex],
+          magnitude: bestMagnitude
+        };
+      }
+    }
+    return lock;
+  }
+
+  function drawCrosshairPath(cx, cy, arm, gap, ringRadius) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, ringRadius, 0, Math.PI * 2);
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      ctx.moveTo(cx + dx * gap, cy + dy * gap);
+      ctx.lineTo(cx + dx * (gap + arm), cy + dy * (gap + arm));
+    }
+  }
+
+  function drawHorizonLevelLine(view) {
+    const { cx, cy, radius, palette } = view;
+    const pxPerDeg = radius * VIEWFINDER_PX_PER_DEG_RATIO;
+    const pitch = clamp(state.compass.pitchDeg, -QUARTER_TURN_DEG, QUARTER_TURN_DEG);
+    const offsetY = clamp(
+      pitch * pxPerDeg,
+      -radius * VIEWFINDER_OFFSET_LIMIT_RATIO,
+      radius * VIEWFINDER_OFFSET_LIMIT_RATIO
+    );
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(-state.compass.rollDeg * DEG2RAD);
+    const halfLength = radius * HORIZON_LINE_HALF_LENGTH_RATIO;
+    ctx.strokeStyle = rgba(palette.mutedRgb, 0.55);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(-halfLength, offsetY);
+    ctx.lineTo(halfLength, offsetY);
+    ctx.stroke();
+    ctx.beginPath();
+    for (const sign of [-1, 1]) {
+      ctx.moveTo(sign * halfLength, offsetY - HORIZON_TICK_HEIGHT_PX);
+      ctx.lineTo(sign * halfLength, offsetY + HORIZON_TICK_HEIGHT_PX);
+    }
+    ctx.stroke();
+    ctx.font = `500 10px ${FONT_TELEMETRY}`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = rgba(palette.mutedRgb, HUD_TELEMETRY_ALPHA);
+    ctx.fillText(
+      `HORIZON ${formatSignedDegrees(state.compass.pitchDeg)}`,
+      -halfLength,
+      offsetY - HORIZON_TICK_HEIGHT_PX - 8
+    );
+    ctx.restore();
+  }
+
+  function drawLockBracket(view, lock) {
+    if (!layout.laidOut) return;
+    const point = projectHorizontal(
+      lock.azimuth,
+      lock.altitude,
+      view.cx,
+      view.cy,
+      view.radius,
+      state.headingDeg
+    );
+    const dx = point.x - view.cx;
+    const dy = point.y - view.cy;
+    if (dx * dx + dy * dy > (view.radius + 6) * (view.radius + 6)) return;
+    ctx.strokeStyle = rgba(view.palette.auroraCyanRgb, 0.9);
+    ctx.lineWidth = 1.5;
+    strokeCornerBrackets(point.x, point.y, LOCK_BRACKET_HALF_PX, LOCK_BRACKET_HALF_PX * RETICLE_ARM_RATIO);
+  }
+
+  function drawViewfinderHud(view) {
+    if (!state.compass.active || !layout.laidOut || !state.observer) return;
+    const { cx, cy, radius, palette } = view;
+    const pointingAzimuth = state.headingDeg;
+    const pointingAltitude = clamp(state.compass.pitchDeg, -QUARTER_TURN_DEG, QUARTER_TURN_DEG);
+
+    drawHorizonLevelLine(view);
+
+    const lock = resolveTargetLock(pointingAzimuth, pointingAltitude);
+    const scale = lock ? LOCK_CROSSHAIR_SCALE : 1;
+    const arm = CROSSHAIR_ARM_PX * scale;
+    const gap = CROSSHAIR_GAP_PX * scale;
+    const ringRadius = CROSSHAIR_RING_RADIUS_PX * scale;
+
+    if (lock) {
+      ctx.strokeStyle = rgba(palette.auroraCyanRgb, 0.28);
+      ctx.lineWidth = LOCK_GLOW_WIDTH_PX;
+      drawCrosshairPath(cx, cy, arm, gap, ringRadius);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = rgba(palette.auroraCyanRgb, 0.95);
+    ctx.lineWidth = 1.5;
+    drawCrosshairPath(cx, cy, arm, gap, ringRadius);
+    ctx.stroke();
+    ctx.fillStyle = rgba(palette.auroraCyanRgb, 0.95);
+    fillCircle(ctx, cx, cy, 1.6);
+
+    ctx.font = `500 11px ${FONT_TELEMETRY}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = rgba(palette.faintRgb, HUD_TELEMETRY_ALPHA);
+    ctx.fillText(
+      `AZ ${pointingAzimuth.toFixed(1)}\u00B0 \u00B7 ALT ${formatSignedDegrees(pointingAltitude)}`,
+      cx,
+      cy + ringRadius + LOCK_TAG_GAP_PX
+    );
+
+    if (lock) {
+      drawLockBracket(view, lock);
+      ctx.font = `600 ${LOCK_TAG_FONT_SIZE_PX}px ${FONT_TELEMETRY}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillStyle = rgba(palette.auroraCyanRgb, RETICLE_LABEL_ALPHA);
+      ctx.fillText(
+        composeTargetLockTag(lock.name, lock.magnitude),
+        cx,
+        cy - ringRadius - LOCK_TAG_GAP_PX
+      );
+    }
   }
 
   function drawSkyContent(view) {
@@ -1412,6 +1679,7 @@ export function createSkyView(canvas, hooks = {}) {
     drawCardinalLabels(view);
     drawStatusHint(view);
     drawReticle(view);
+    drawViewfinderHud(view);
     return true;
   }
 
@@ -1443,6 +1711,7 @@ export function createSkyView(canvas, hooks = {}) {
       pointer.panning = true;
       canvas.classList.add("is-panning");
     }
+    if (state.compass.active) return;
     if (deltaX === 0 || layout.cssWidth <= 0) return;
     const degreesPerPixel = HALF_TURN_DEG / Math.max(layout.cssWidth, 320);
     state.headingDeg = normalizeBearing(state.headingDeg - deltaX * degreesPerPixel);
@@ -1461,7 +1730,13 @@ export function createSkyView(canvas, hooks = {}) {
     if (canvas.hasPointerCapture && canvas.hasPointerCapture(event.pointerId)) {
       canvas.releasePointerCapture(event.pointerId);
     }
-    if (wasTap) handleTap(tapX, tapY);
+    if (wasTap) {
+      if (state.compass.active) {
+        requestCompassExit();
+        return;
+      }
+      handleTap(tapX, tapY);
+    }
   }
 
   function setObserver(observer) {
@@ -1493,6 +1768,33 @@ export function createSkyView(canvas, hooks = {}) {
 
   function getHeading() {
     return state.headingDeg;
+  }
+
+  function setCompassPose(pose) {
+    const validated = validateCompassPose(pose);
+    if (validated === null && !state.compass.active) return;
+    if (validated === null) {
+      state.compass.active = false;
+      state.compass.exitRequested = false;
+      markDirty();
+      return;
+    }
+    state.compass.active = true;
+    state.compass.exitRequested = false;
+    state.compass.pitchDeg = validated.pitchDeg;
+    state.compass.rollDeg = validated.rollDeg;
+    markDirty();
+  }
+
+  function getCompassPose() {
+    if (!state.compass.active) return null;
+    return { pitchDeg: state.compass.pitchDeg, rollDeg: state.compass.rollDeg };
+  }
+
+  function requestCompassExit() {
+    if (!state.compass.active || state.compass.exitRequested) return;
+    state.compass.exitRequested = true;
+    if (typeof hooks.onCompassExit === "function") hooks.onCompassExit();
   }
 
   function setRadiant(marker) {
@@ -1622,6 +1924,8 @@ export function createSkyView(canvas, hooks = {}) {
     setTime,
     setHeading,
     getHeading,
+    setCompassPose,
+    getCompassPose,
     setOverlaysEnabled,
     getOverlaysEnabled,
     setRadiant,

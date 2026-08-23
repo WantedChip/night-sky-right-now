@@ -1025,6 +1025,17 @@ function createSkyViewController(doc, options = {}) {
   };
   const DRAWER_TRANSITION_MS = 260;
 
+  let locationRecord = null;
+  let timeZone = null;
+  let drawerOpen = false;
+  let drawerHideTimer = null;
+  let lastTriggerElement = null;
+  let onCompassExitHandler = null;
+
+  function setOnCompassExit(handler) {
+    onCompassExitHandler = typeof handler === "function" ? handler : null;
+  }
+
   const targetHooks = {
     onTargetSelect(detail) {
       timeZone = resolveTimeZone(locationRecord?.timezone) || timeZone;
@@ -1035,6 +1046,9 @@ function createSkyViewController(doc, options = {}) {
     onTargetClear() {
       highlightListRow(null);
       closeDrawer();
+    },
+    onCompassExit() {
+      if (typeof onCompassExitHandler === "function") onCompassExitHandler();
     }
   };
 
@@ -1046,12 +1060,6 @@ function createSkyViewController(doc, options = {}) {
     setItem: () => {}
   });
   skyview.setOverlaysEnabled(overlaysEnabled);
-
-  let locationRecord = null;
-  let timeZone = null;
-  let drawerOpen = false;
-  let drawerHideTimer = null;
-  let lastTriggerElement = null;
 
   function announce(message) {
     if (!els.liveRegion || !message) return;
@@ -1265,7 +1273,8 @@ function createSkyViewController(doc, options = {}) {
   canvas.skyViewController = skyview;
   return {
     ...skyview,
-    applyTimeChange
+    applyTimeChange,
+    setOnCompassExit
   };
 }
 
@@ -1346,8 +1355,15 @@ function bootstrapOrientation(doc, skyView) {
         if (headingBeforeCompass === null) headingBeforeCompass = skyView.getHeading();
         const bearing = alphaHeadingToFacingBearing(reading.alphaHeadingDeg);
         if (bearing !== null) skyView.setHeading(bearing);
+        if (typeof skyView.setCompassPose === "function") {
+          skyView.setCompassPose({
+            pitchDeg: Number.isFinite(reading.pitchDeg) ? reading.pitchDeg : 0,
+            rollDeg: Number.isFinite(reading.rollDeg) ? reading.rollDeg : 0
+          });
+        }
         return;
       }
+      if (typeof skyView.setCompassPose === "function") skyView.setCompassPose(null);
       if (headingBeforeCompass !== null) {
         skyView.setHeading(headingBeforeCompass);
         headingBeforeCompass = null;
@@ -1414,6 +1430,11 @@ export function initApp(doc = document) {
     onAnnounce: (message) => announceToRegion(doc, win, message)
   });
   const orientation = bootstrapOrientation(doc, sky);
+  if (sky && typeof sky.setOnCompassExit === "function") {
+    sky.setOnCompassExit(() => {
+      if (orientation) orientation.deactivate();
+    });
+  }
 
   let cachedObserver = null;
   function applyLocationToTimeControl(record) {

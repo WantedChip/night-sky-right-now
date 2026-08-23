@@ -8,7 +8,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const skyviewUrl = pathToFileURL(path.join(ROOT, 'public', 'lib', 'skyview.js')).href;
 const vendorUrl = pathToFileURL(path.join(ROOT, 'public', 'lib', 'vendor', 'astronomy-engine.js')).href;
 
-const { normalizeBearing, projectHorizontal, starRadius, starAlpha, equatorialToHorizontal, illuminatedFraction, brightLimbUnitVector, linkConstellationStars, createSkyView, springEase, pickTapTarget, validateRadiantMarker, validatePassTrack, TAP_PROXIMITY_RADIUS_PX, TOUCH_SLOP_PX, RETICLE_ANIMATION_MS }
+const { normalizeBearing, projectHorizontal, starRadius, starAlpha, equatorialToHorizontal, illuminatedFraction, brightLimbUnitVector, linkConstellationStars, createSkyView, springEase, pickTapTarget, pickTargetLock, angularSeparationDeg, composeTargetLockTag, validateCompassPose, validateRadiantMarker, validatePassTrack, TAP_PROXIMITY_RADIUS_PX, TOUCH_SLOP_PX, RETICLE_ANIMATION_MS, TARGET_LOCK_RADIUS_DEG }
   = await import(skyviewUrl);
 const { Observer, MakeTime, VectorFromSphere, Rotation_EQJ_HOR, RotateVector, HorizonFromVector }
   = await import(vendorUrl);
@@ -163,6 +163,145 @@ describe('tap-to-identify interaction constants', () => {
     assert.equal(TAP_PROXIMITY_RADIUS_PX, 32);
     assert.equal(TOUCH_SLOP_PX, 10);
     assert.equal(RETICLE_ANIMATION_MS, 350);
+    assert.equal(TARGET_LOCK_RADIUS_DEG, 15);
+  });
+});
+
+describe('angular separation for proximity target snapping', () => {
+  it('measures great-circle separation between horizontal directions', () => {
+    assert.ok(Math.abs(angularSeparationDeg(123, 45, 123 + 720, 45)) < EPS);
+    assert.ok(Math.abs(angularSeparationDeg(0, 0, 90, 0) - 90) < EPS);
+    assert.ok(Math.abs(angularSeparationDeg(0, 30, 180, 30) - 120) < EPS);
+    const wrapped = angularSeparationDeg(-90, 10, 270, 10);
+    assert.ok(wrapped !== null && Math.abs(wrapped) < 1e-6,
+      `wrapped azimuths must not leak into the separation (${wrapped})`);
+    const ab = angularSeparationDeg(20, 10, 200, -30);
+    const ba = angularSeparationDeg(200, -30, 20, 10);
+    assert.ok(Math.abs(ab - ba) < EPS, 'separation must be symmetric');
+    assert.equal(angularSeparationDeg(Number.NaN, 0, 0, 0), null);
+    assert.equal(angularSeparationDeg(0, Number.POSITIVE_INFINITY, 0, 0), null);
+  });
+
+  it('keeps separations inside [0, 180] across the full sky', () => {
+    for (let az = 0; az < 360; az += 37) {
+      for (const alt of [-80, -40, 0, 40, 80]) {
+        const sep = angularSeparationDeg(az, alt, az + 179.5, -alt);
+        assert.ok(sep >= 0 && sep <= 180.0000001, `separation ${sep} out of range`);
+      }
+    }
+  });
+});
+
+describe('target-lock candidate selection', () => {
+  const boresight = { az: 200, alt: 35 };
+  const candidates = [
+    { kind: 'body', name: 'Venus', azimuth: 214, altitude: 41, magnitude: -3.9 },
+    { kind: 'body', name: 'Saturn', azimuth: 206, altitude: 38, magnitude: 0.6 },
+    { kind: 'star', index: 7, name: 'SIRIUS', azimuth: 260, altitude: 20, magnitude: -1.46 },
+    { kind: 'star', index: 9, name: 'FAINT', azimuth: 211, altitude: 47, magnitude: 4.4 }
+  ];
+
+  it('locks the candidate nearest the pointing vector within 15 degrees', () => {
+    const lock = pickTargetLock(candidates, boresight.az, boresight.alt);
+    assert.ok(lock);
+    assert.equal(lock.name, 'Saturn');
+  });
+
+  it('rejects every candidate beyond the 15 degree snap radius', () => {
+    assert.equal(pickTargetLock(candidates, 300, 70), null);
+    assert.equal(
+      pickTargetLock([{ kind: 'body', name: 'Mars', azimuth: 216, altitude: 51, magnitude: 1 }], 200, 35),
+      null
+    );
+  });
+
+  it('never locks bodies below the horizon fade band', () => {
+    const setting = [{ kind: 'body', name: 'Moon', azimuth: 200, altitude: -2, magnitude: -10 }];
+    assert.equal(pickTargetLock(setting, boresight.az, 13), null);
+    const justUp = [{ kind: 'body', name: 'Moon', azimuth: 200, altitude: 3, magnitude: -10 }];
+    assert.ok(pickTargetLock(justUp, 200, 15));
+  });
+
+  it('breaks equal-separation ties toward the brighter magnitude', () => {
+    const tied = [
+      { kind: 'star', index: 1, name: 'A', azimuth: 207.5, altitude: 42.5, magnitude: 2.0 },
+      { kind: 'star', index: 2, name: 'B', azimuth: 192.5, altitude: 42.5, magnitude: 1.0 }
+    ];
+    assert.equal(pickTargetLock(tied, boresight.az, boresight.alt).name, 'B');
+  });
+
+  it('honors a custom snap radius and guards malformed input', () => {
+    assert.equal(pickTargetLock(candidates, boresight.az, boresight.alt, 5), null);
+    const tight = pickTargetLock(candidates, boresight.az, boresight.alt, 8);
+    assert.equal(tight.name, 'Saturn');
+    assert.equal(pickTargetLock(null, 0, 0), null);
+    assert.equal(pickTargetLock([], boresight.az, boresight.alt), null);
+    assert.equal(pickTargetLock(candidates, Number.NaN, boresight.alt), null);
+    assert.equal(pickTargetLock(candidates, boresight.az, Number.NaN), null);
+    assert.equal(pickTargetLock(candidates, boresight.az, boresight.alt, 0), null);
+    assert.equal(pickTargetLock(candidates, boresight.az, boresight.alt, Number.NaN), null);
+    assert.equal(
+      pickTargetLock([{ azimuth: Number.NaN, altitude: 0, magnitude: 1 }], 0, 0),
+      null
+    );
+    assert.equal(
+      pickTargetLock([{ azimuth: 0, altitude: 0, magnitude: Number.NaN }], 0, 0),
+      null
+    );
+  });
+
+  it('uses the phase-pinned 15 degree default radius inclusively', () => {
+    const edge = [{ kind: 'body', name: 'Jupiter', azimuth: 200, altitude: 50, magnitude: -2.4 }];
+    assert.ok(pickTargetLock(edge, 200, 35), 'a body exactly on the snap radius must lock');
+    const beyond = [{ kind: 'body', name: 'Jupiter', azimuth: 200, altitude: 50.001, magnitude: -2.4 }];
+    assert.equal(pickTargetLock(beyond, 200, 35), null);
+  });
+});
+
+describe('target-lock HUD tag composition', () => {
+  it('renders the phase-exact augmented tag with a brightness phrase', () => {
+    assert.equal(
+      composeTargetLockTag('Jupiter', -2.4),
+      '\u{1F3AF} TARGET LOCKED: JUPITER \u2014 Very Bright in View'
+    );
+    assert.equal(
+      composeTargetLockTag('jupiter', -0.5),
+      '\u{1F3AF} TARGET LOCKED: JUPITER \u2014 Bright in View'
+    );
+    assert.equal(
+      composeTargetLockTag('Uranus', 2.4),
+      '\u{1F3AF} TARGET LOCKED: URANUS \u2014 Moderately Bright in View'
+    );
+    assert.equal(
+      composeTargetLockTag('HR 2491', 4.1),
+      '\u{1F3AF} TARGET LOCKED: HR 2491 \u2014 Faint in View'
+    );
+  });
+
+  it('degrades honestly without a magnitude and rejects empty names', () => {
+    assert.equal(composeTargetLockTag('Sirius'), '\u{1F3AF} TARGET LOCKED: SIRIUS');
+    assert.equal(composeTargetLockTag('Sirius', Number.NaN), '\u{1F3AF} TARGET LOCKED: SIRIUS');
+    assert.equal(composeTargetLockTag('   '), '');
+    assert.equal(composeTargetLockTag(''), '');
+  });
+});
+
+describe('compass pose validation', () => {
+  it('passes null through for clean exits and clamps pitch to the horizon band', () => {
+    assert.equal(validateCompassPose(null), null);
+    assert.equal(validateCompassPose(undefined), null);
+    assert.deepEqual(validateCompassPose({ pitchDeg: 32.5, rollDeg: -12 }), { pitchDeg: 32.5, rollDeg: -12 });
+    assert.deepEqual(validateCompassPose({ pitchDeg: 120, rollDeg: 190 }), { pitchDeg: 90, rollDeg: -170 });
+    assert.deepEqual(validateCompassPose({ pitchDeg: -95, rollDeg: -190 }), { pitchDeg: -90, rollDeg: 170 });
+    assert.deepEqual(validateCompassPose({ pitchDeg: "45", rollDeg: "360" }), { pitchDeg: 45, rollDeg: 0 });
+  });
+
+  it('rejects malformed poses with typed errors', () => {
+    assert.throws(() => validateCompassPose('level'), TypeError);
+    assert.throws(() => validateCompassPose([]), TypeError);
+    assert.throws(() => validateCompassPose({}), TypeError);
+    assert.throws(() => validateCompassPose({ pitchDeg: Number.NaN, rollDeg: 0 }), TypeError);
+    assert.throws(() => validateCompassPose({ pitchDeg: 10, rollDeg: Number.NaN }), TypeError);
   });
 });
 
