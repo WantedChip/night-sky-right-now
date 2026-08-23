@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Night Sky Right Now</title>
+  <rect width="512" height="512" fill="#080A10"/>
+  <g fill="none" stroke-linecap="round">
+    <circle cx="256" cy="256" r="196" stroke="#2A334A" stroke-width="3.5"/>
+    <circle cx="256" cy="256" r="148" stroke="#F3C969" stroke-width="14"/>
+    <path d="M256 62L256 86M256 426L256 450M62 256L86 256M426 256L450 256" stroke="#00D2FF" stroke-width="12"/>
+  </g>
+    <polygon points="170,151 173.74,164.26 187,168 173.74,171.74 170,185 166.26,171.74 153,168 166.26,164.26" fill="#94A3B8"/>
+  <polygon points="346,327 348.86,337.14 359,340 348.86,342.86 346,353 343.14,342.86 333,340 343.14,337.14" fill="#94A3B8"/>
+  <polygon points="256,166 310,310 256,281 202,310" fill="#F3C969"/>
+</svg>
