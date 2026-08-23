@@ -1528,4 +1528,90 @@ main > .empty-note {
   background-color: color-mix(in srgb, var(--color-danger-solid) 20%, var(--color-surface-active));
 }
 
+.clarity-badge {
+  margin-bottom: var(--space-2);
+}
+
+.pass-badge.is-pristine {
+  color: var(--color-aurora-green);
+  border-color: color-mix(in srgb, var(--color-aurora-green) 45%, var(--color-border-subtle));
+  background-color: color-mix(in srgb, var(--color-aurora-green) 12%, var(--color-surface-active));
+}
+
+.pass-badge.is-good {
+  color: var(--color-orbit-cyan);
+  border-color: color-mix(in srgb, var(--color-orbit-cyan) 45%, var(--color-border-subtle));
+  background-color: color-mix(in srgb, var(--color-orbit-cyan) 12%, var(--color-surface-active));
+}
+
+.pass-badge.is-fair {
+  color: var(--color-celestial-amber);
+  border-color: color-mix(in srgb, var(--color-celestial-amber) 45%, var(--color-border-subtle));
+  background-color: color-mix(in srgb, var(--color-celestial-amber) 12%, var(--color-surface-active));
+}
+
+.pass-badge.is-poor {
+  color: var(--color-radiant-orange);
+  border-color: color-mix(in srgb, var(--color-radiant-orange) 50%, var(--color-border-subtle));
+  background-color: color-mix(in srgb, var(--color-radiant-orange) 14%, var(--color-surface-active));
+}
+
+.clarity-layers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.clarity-layer {
+  display: grid;
+  grid-template-columns: 3.4em 1fr 3.6em;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.clarity-layer-name {
+  font-family: var(--font-telemetry);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-dim);
+}
+
+.clarity-layer-track {
+  display: block;
+  height: 8px;
+  overflow: hidden;
+  background-color: var(--color-bg-void);
+  border: var(--hairline) solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.clarity-layer-fill {
+  display: block;
+  width: 0%;
+  height: 100%;
+  transition: width var(--motion-base) var(--motion-ease-out);
+}
+
+.clarity-layer-fill--low {
+  background-color: var(--color-radiant-orange);
+}
+
+.clarity-layer-fill--mid {
+  background-color: var(--color-celestial-gold);
+}
+
+.clarity-layer-fill--high {
+  background-color: var(--color-orbit-cyan);
+}
+
+.clarity-layer-value {
+  font-size: 0.6875rem;
+  text-align: right;
+  color: var(--color-text-secondary);
+}
+
+
 

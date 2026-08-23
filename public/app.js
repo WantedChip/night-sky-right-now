@@ -24,6 +24,7 @@ import {
   createSatelliteFleet
 } from "./lib/satellites.js";
 import { createAuroraFeed, createSpaceWeatherCard } from "./lib/aurora.js";
+import { createSkyClarityFeed, createSkyClarityCard } from "./lib/skyclarity.js";
 
 const REFRESH_INTERVAL_MS = 30000;
 const MINUTE_MS = 60000;
@@ -1308,7 +1309,7 @@ function bootstrapIssTracker(doc) {
   });
 }
 
-function bootstrapSatelliteFleet(doc, onTrajectoryToggle) {
+function bootstrapSatelliteFleet(doc, onTrajectoryToggle, getTime) {
   if (!doc.getElementById("fleet-selector") || !doc.getElementById("iss-world-map")) return null;
   return createSatelliteFleet(doc, {
     getTle: async (satId) => (await ensureTleCache()).getTle(satId),
@@ -1318,10 +1319,16 @@ function bootstrapSatelliteFleet(doc, onTrajectoryToggle) {
   });
 }
 
-function bootstrapSpaceWeather(doc) {
+function bootstrapSpaceWeather(doc, getTime) {
   if (!doc.getElementById("card-space-weather")) return null;
   const feed = createAuroraFeed({ fetchImpl: boundFetch(doc.defaultView) });
   return createSpaceWeatherCard({ doc, feed, getTime });
+}
+
+function bootstrapSkyClarity(doc, getTime) {
+  if (!doc.getElementById("card-sky-clarity")) return null;
+  const feed = createSkyClarityFeed({ fetchImpl: boundFetch(doc.defaultView) });
+  return createSkyClarityCard({ doc, feed, getTime });
 }
 
 export function initApp(doc = document) {
@@ -1350,7 +1357,7 @@ export function initApp(doc = document) {
   let issPassPlanner = null;
   let satelliteFleet = null;
   if (doc.getElementById("fleet-selector")) {
-    satelliteFleet = bootstrapSatelliteFleet(doc, onPassTrajectory);
+    satelliteFleet = bootstrapSatelliteFleet(doc, onPassTrajectory, getTime);
   } else {
     issTracker = bootstrapIssTracker(doc);
     if (doc.getElementById("iss-next-pass")) {
@@ -1361,7 +1368,8 @@ export function initApp(doc = document) {
       });
     }
   }
-  const spaceWeather = bootstrapSpaceWeather(doc);
+  const spaceWeather = bootstrapSpaceWeather(doc, getTime);
+  const skyClarity = bootstrapSkyClarity(doc, getTime);
   timeControl = createTimeControl(doc, {
     onAnnounce: (message) => announceToRegion(doc, win, message)
   });
@@ -1402,10 +1410,11 @@ export function initApp(doc = document) {
         : getTime();
       if (sky) sky.applyTimeChange(moment);
       if (dashboard) dashboard.update(moment);
+      if (skyClarity) skyClarity.applyTimeChange(moment);
     });
   }
 
-  return { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet, spaceWeather };
+  return { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet, spaceWeather, skyClarity };
 }
 
 if (

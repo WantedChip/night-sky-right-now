@@ -246,11 +246,29 @@
             <span class="hud-tag">[ Atmosphere ]</span>
           </header>
           <div class="card-body">
+            <p class="hud-tag pass-badge clarity-badge" id="clarity-badge" hidden></p>
             <p class="plain-line" id="clarity-plain">Hourly cloud forecast appears once your location is known.</p>
             <dl class="kv-list">
               <dt>Cloud cover</dt><dd class="telemetry" id="cloud-cover">—</dd>
               <dt>Visibility</dt><dd class="telemetry" id="visibility">—</dd>
             </dl>
+            <div class="clarity-layers" id="clarity-layers" role="img" aria-label="Cloud layer breakdown appears with your local forecast.">
+              <div class="clarity-layer">
+                <span class="clarity-layer-name">Low</span>
+                <span class="clarity-layer-track"><span class="clarity-layer-fill clarity-layer-fill--low" id="clarity-low"></span></span>
+                <span class="telemetry-normal clarity-layer-value" id="clarity-low-value">—</span>
+              </div>
+              <div class="clarity-layer">
+                <span class="clarity-layer-name">Mid</span>
+                <span class="clarity-layer-track"><span class="clarity-layer-fill clarity-layer-fill--mid" id="clarity-mid"></span></span>
+                <span class="telemetry-normal clarity-layer-value" id="clarity-mid-value">—</span>
+              </div>
+              <div class="clarity-layer">
+                <span class="clarity-layer-name">High</span>
+                <span class="clarity-layer-track"><span class="clarity-layer-fill clarity-layer-fill--high" id="clarity-high"></span></span>
+                <span class="telemetry-normal clarity-layer-value" id="clarity-high-value">—</span>
+              </div>
+            </div>
             <p class="telemetry-normal telemetry-strip" id="clarity-strip">CLOUDS — % · HUMIDITY — %</p>
           </div>
         </article>
