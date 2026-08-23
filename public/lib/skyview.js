@@ -328,6 +328,77 @@ function rgba(components, alpha) {
   return `rgba(${components[0]}, ${components[1]}, ${components[2]}, ${alpha})`;
 }
 
+export const SCOTOPIC_MODE_CLASS = "scotopic-mode";
+
+const SCOTOPIC_LUMA_WEIGHTS = [0.2126, 0.7152, 0.0722];
+const SCOTOPIC_CRIMSON_RGB = [255, 164, 164];
+const SCOTOPIC_PALETTE_CHANNELS = [
+  ["void", null],
+  ["card", null],
+  ["borderSubtle", null],
+  ["borderDefault", null],
+  ["textPrimary", "primaryRgb"],
+  ["textSecondary", null],
+  ["textMuted", "mutedRgb"],
+  ["textFaint", "faintRgb"],
+  ["gold", "goldRgb"],
+  ["amber", "amberRgb"],
+  ["orange", "orangeRgb"],
+  ["orbitCyan", "orbitCyanRgb"],
+  ["auroraCyan", "auroraCyanRgb"]
+];
+
+export function isScotopicModeActive(body) {
+  return Boolean(
+    body &&
+    typeof body.classList !== "undefined" &&
+    typeof body.classList.contains === "function" &&
+    body.classList.contains(SCOTOPIC_MODE_CLASS)
+  );
+}
+
+function scotopicRelativeLuminance(components) {
+  let luma = 0;
+  for (let i = 0; i < 3; i++) {
+    const channel = Number(components[i]);
+    luma += SCOTOPIC_LUMA_WEIGHTS[i] * (Number.isFinite(channel) ? clamp(channel, 0, 255) : 0);
+  }
+  return luma / 255;
+}
+
+export function scotopicCrimsonComponents(components) {
+  if (!Array.isArray(components) || components.length < 3) {
+    throw new TypeError("Scotopic crimson projection requires an RGB component array.");
+  }
+  const crimsonLuma = scotopicRelativeLuminance(SCOTOPIC_CRIMSON_RGB);
+  const scale = clamp(scotopicRelativeLuminance(components) / crimsonLuma, 0, 1);
+  return [
+    Math.round(SCOTOPIC_CRIMSON_RGB[0] * scale),
+    Math.round(SCOTOPIC_CRIMSON_RGB[1] * scale),
+    Math.round(SCOTOPIC_CRIMSON_RGB[2] * scale)
+  ];
+}
+
+function componentsToHex(components) {
+  return `#${components.map((value) => value.toString(16).padStart(2, "0")).join("")}`;
+}
+
+export function applyScotopicPalette(palette) {
+  if (!palette || typeof palette !== "object" || Array.isArray(palette)) {
+    throw new TypeError("Scotopic palette projection requires a resolved palette object.");
+  }
+  const projected = { ...palette };
+  for (const [key, rgbKey] of SCOTOPIC_PALETTE_CHANNELS) {
+    const fallback = Array.isArray(projected[rgbKey]) ? projected[rgbKey] : null;
+    const source = parseHexColor(projected[key], fallback);
+    if (!source || source.length < 3) continue;
+    const crimson = scotopicCrimsonComponents(source);
+    projected[key] = componentsToHex(crimson);
+    if (rgbKey) projected[rgbKey] = crimson;
+  }
+  return projected;
+}
+
 function validateCatalogPayload(payload) {
   if (!payload || !Array.isArray(payload.fields) || !Array.isArray(payload.stars)) {
     throw new TypeError("Star catalog payload is missing fields/stars arrays.");
@@ -396,6 +467,9 @@ function readPalette(doc, win) {
   palette.primaryRgb = parseHexColor(palette.textPrimary, [241, 245, 249]);
   palette.faintRgb = parseHexColor(palette.textFaint, [100, 116, 139]);
   palette.mutedRgb = parseHexColor(palette.textMuted, [148, 163, 184]);
+  if (isScotopicModeActive(doc.body)) {
+    return applyScotopicPalette(palette);
+  }
   return palette;
 }
 

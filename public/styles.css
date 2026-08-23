@@ -108,16 +108,16 @@ body.scotopic-mode {
   --color-bg-void: #120404;
   --color-bg-base: #160505;
   --color-surface-card: #1f0808;
-  --color-surface-elevated: #260a0a;
+  --color-surface-elevated: #280c0c;
   --color-surface-active: #320d0d;
 
-  --color-border-subtle: #361010;
+  --color-border-subtle: #300c0c;
   --color-border-default: #481414;
   --color-border-focus: #a63c3c;
 
   --color-text-primary: #ffa4a4;
   --color-text-secondary: #f87171;
-  --color-text-muted: #d48c8c;
+  --color-text-muted: #b94444;
   --color-text-dim: #b96e6e;
   --color-text-faint: #9e5555;
 
@@ -134,6 +134,7 @@ body.scotopic-mode {
 
   --accent-starlight: #ff6b6b;
   --accent-aurora: #ff4d4d;
+  --accent-orbit: #ff4d4d;
 }
 
 body.scotopic-mode,

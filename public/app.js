@@ -8,7 +8,7 @@ import {
   getVisibleBodies,
   getStarRiseSet
 } from "./lib/astro.js";
-import { createSkyView, equatorialToHorizontal } from "./lib/skyview.js";
+import { createSkyView, equatorialToHorizontal, SCOTOPIC_MODE_CLASS } from "./lib/skyview.js";
 import { createTimeControl } from "./lib/timecontrol.js";
 import {
   getNextLunarEclipse,
@@ -40,6 +40,7 @@ const EVENT_LIST_MAX_ITEMS = 5;
 const SHOWER_CATALOG_RETRY_MS = 60000;
 
 const OVERLAY_PREF_KEY = "nightsky_settings";
+const SCOTOPIC_STORAGE_KEY = "nightsky_scotopic";
 
 export function readOverlayPreference(storage) {
   try {
@@ -62,6 +63,21 @@ export function writeOverlayPreference(storage, enabled) {
     }
     settings.asterisms = Boolean(enabled);
     storage.setItem(OVERLAY_PREF_KEY, JSON.stringify(settings));
+  } catch {
+  }
+}
+
+export function readScotopicPreference(storage) {
+  try {
+    return storage.getItem(SCOTOPIC_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function writeScotopicPreference(storage, enabled) {
+  try {
+    storage.setItem(SCOTOPIC_STORAGE_KEY, enabled ? "true" : "false");
   } catch {
   }
 }
@@ -1417,6 +1433,41 @@ export function initOfflineBanner(doc = document, win = doc ? doc.defaultView : 
   };
 }
 
+export function initScotopicToggle(doc = document, win = doc ? doc.defaultView : null, options = {}) {
+  if (!doc || !win || !doc.body) return null;
+  const button = doc.getElementById("scotopic-toggle");
+  if (!button) return null;
+  const storage = options.storage !== undefined ? options.storage : win.localStorage;
+  let active = false;
+  function render() {
+    button.setAttribute("aria-pressed", active ? "true" : "false");
+    button.classList.toggle("is-active", active);
+  }
+  function apply(value, persist) {
+    active = Boolean(value);
+    doc.body.classList.toggle(SCOTOPIC_MODE_CLASS, active);
+    render();
+    if (persist) writeScotopicPreference(storage, active);
+  }
+  const handleClick = () => apply(!active, true);
+  button.addEventListener("click", handleClick);
+  button.disabled = false;
+  apply(readScotopicPreference(storage), false);
+  return {
+    get isActive() {
+      return active;
+    },
+    set(enabled) {
+      apply(Boolean(enabled), true);
+    },
+    dispose() {
+      button.removeEventListener("click", handleClick);
+      apply(false, false);
+      button.disabled = true;
+    }
+  };
+}
+
 export function initGlobalErrorBoundary(win = window, options = {}) {
   if (!win || typeof win.addEventListener !== "function") return null;
   const onError = typeof options.onError === "function" ? options.onError : null;
@@ -1573,8 +1624,9 @@ export function initApp(doc = document) {
   const offlineBanner = initOfflineBanner(doc, win);
   const serviceWorker = registerServiceWorker(win);
   const errorBoundary = initGlobalErrorBoundary(win);
+  const scotopic = initScotopicToggle(doc, win);
 
-  return { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet, spaceWeather, skyClarity, stargazeScore, orientation, offlineBanner, serviceWorker, errorBoundary };
+  return { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet, spaceWeather, skyClarity, stargazeScore, orientation, offlineBanner, serviceWorker, errorBoundary, scotopic };
 }
 
 if (
