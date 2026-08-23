@@ -409,7 +409,7 @@ function validateCatalogPayload(payload) {
   return payload.stars.length;
 }
 
-function parseCatalog(payload) {
+export function parseCatalog(payload) {
   const count = validateCatalogPayload(payload);
   const rows = payload.stars;
   const catalog = {
@@ -421,7 +421,11 @@ function parseCatalog(payload) {
     declinations: new Float64Array(count),
     magnitudes: new Float32Array(count),
     azimuths: new Float32Array(count),
-    altitudes: new Float32Array(count)
+    altitudes: new Float32Array(count),
+    unitX: new Float32Array(count),
+    unitY: new Float32Array(count),
+    radii: new Float32Array(count),
+    alphas: new Float32Array(count)
   };
   for (let i = 0; i < count; i++) {
     const row = rows[i];
@@ -433,7 +437,10 @@ function parseCatalog(payload) {
     catalog.bayers[i] = typeof row[2] === "string" ? row[2] : "";
     catalog.rightAscensions[i] = Number(row[3]);
     catalog.declinations[i] = Number(row[4]);
-    catalog.magnitudes[i] = Number(row[5]);
+    const mag = Number(row[5]);
+    catalog.magnitudes[i] = mag;
+    catalog.radii[i] = starRadius(mag);
+    catalog.alphas[i] = starAlpha(mag);
   }
   return catalog;
 }
@@ -610,10 +617,23 @@ export function createSkyView(canvas, hooks = {}) {
     travelSq: 0,
     panning: false
   };
-  const scratch = { x: new Float32Array(0), y: new Float32Array(0), magnitude: new Float32Array(0), altitude: new Float32Array(0) };
+  const scratch = {
+    x: new Float32Array(0),
+    y: new Float32Array(0),
+    magnitude: new Float32Array(0),
+    altitude: new Float32Array(0),
+    radius: new Float32Array(0),
+    alpha: new Float32Array(0)
+  };
+  const passScratch = {
+    x: new Float32Array(256),
+    y: new Float32Array(256),
+    timeMs: new Float64Array(256)
+  };
   let resizeObserver = null;
   let themeObserver = null;
   let reducedMotionQuery = null;
+  let cachedPalette = null;
 
   function acquireScratch(count) {
     if (scratch.x.length < count) {
@@ -621,18 +641,42 @@ export function createSkyView(canvas, hooks = {}) {
       scratch.y = new Float32Array(count);
       scratch.magnitude = new Float32Array(count);
       scratch.altitude = new Float32Array(count);
+      scratch.radius = new Float32Array(count);
+      scratch.alpha = new Float32Array(count);
     }
     return scratch;
   }
 
+  function acquirePassScratch(count) {
+    if (passScratch.x.length < count) {
+      passScratch.x = new Float32Array(count);
+      passScratch.y = new Float32Array(count);
+      passScratch.timeMs = new Float64Array(count);
+    }
+    return passScratch;
+  }
+
+  function getPalette() {
+    if (!cachedPalette) {
+      cachedPalette = readPalette(doc, win);
+    }
+    return cachedPalette;
+  }
+
+  function invalidatePalette() {
+    cachedPalette = null;
+    markDirty();
+  }
+
   function markDirty() {
     if (state.destroyed) return;
+    cachedPalette = null;
     state.dirty = true;
     scheduleFrame();
   }
 
   function scheduleFrame() {
-    if (state.destroyed || state.frameId !== null) return;
+    if (state.destroyed || state.frameId !== null || doc?.hidden === true) return;
     state.frameId = win.requestAnimationFrame(onFrame);
   }
 
@@ -719,15 +763,21 @@ export function createSkyView(canvas, hooks = {}) {
       ).rot;
     }
     if (catalog && combined) {
-      const { rightAscensions, declinations, azimuths, altitudes } = catalog;
+      const { rightAscensions, declinations, azimuths, altitudes, unitX, unitY } = catalog;
       for (let i = 0; i < catalog.count; i++) {
         const horizontal = rotateEquatorialToHorizontal(
           combined,
           rightAscensions[i],
           declinations[i]
         );
-        azimuths[i] = horizontal.azimuth;
-        altitudes[i] = horizontal.altitude;
+        const az = horizontal.azimuth;
+        const alt = horizontal.altitude;
+        azimuths[i] = az;
+        altitudes[i] = alt;
+        const normR = (QUARTER_TURN_DEG - alt) / QUARTER_TURN_DEG;
+        const azRad = az * DEG2RAD;
+        unitX[i] = normR * Math.sin(azRad);
+        unitY[i] = -normR * Math.cos(azRad);
       }
     }
     if (state.radiant && combined) {
@@ -890,34 +940,57 @@ export function createSkyView(canvas, hooks = {}) {
     const catalog = state.catalog;
     if (!catalog || !state.observer) return;
     const { cx, cy, radius, palette } = view;
-    const { azimuths, altitudes, magnitudes } = catalog;
+    const { altitudes, magnitudes, unitX, unitY, radii, alphas } = catalog;
     const scratch = acquireScratch(catalog.count);
     let visible = 0;
+    const headingRad = state.headingDeg * DEG2RAD;
+    const cosH = Math.cos(headingRad);
+    const sinH = Math.sin(headingRad);
+    const rCosH = radius * cosH;
+    const rSinH = radius * sinH;
+    const maxDistSq = (radius + 2) * (radius + 2);
+
     for (let i = 0; i < catalog.count; i++) {
       const altitude = altitudes[i];
       if (altitude < STAR_FADE_END_ALT_DEG) continue;
-      const point = projectHorizontal(azimuths[i], altitude, cx, cy, radius, state.headingDeg);
-      const dx = point.x - cx;
-      const dy = point.y - cy;
-      if (dx * dx + dy * dy > (radius + 2) * (radius + 2)) continue;
-      scratch.x[visible] = point.x;
-      scratch.y[visible] = point.y;
+      const ux = unitX[i];
+      const uy = unitY[i];
+      const px = ux * rCosH + uy * rSinH;
+      const py = uy * rCosH - ux * rSinH;
+      if (px * px + py * py > maxDistSq) continue;
+      scratch.x[visible] = cx + px;
+      scratch.y[visible] = cy + py;
       scratch.magnitude[visible] = magnitudes[i];
       scratch.altitude[visible] = altitude;
+      scratch.radius[visible] = radii[i];
+      scratch.alpha[visible] = alphas[i];
       visible++;
     }
+
     ctx.fillStyle = palette.gold;
+    ctx.globalAlpha = 0.15;
+    ctx.beginPath();
+    let hasHalos = false;
     for (let i = 0; i < visible; i++) {
       if (scratch.magnitude[i] >= HALO_MAGNITUDE_LIMIT) continue;
-      ctx.globalAlpha = 0.15;
-      fillCircle(ctx, scratch.x[i], scratch.y[i], starRadius(scratch.magnitude[i]) * 3.1);
+      const hr = scratch.radius[i] * 3.1;
+      ctx.moveTo(scratch.x[i] + hr, scratch.y[i]);
+      ctx.arc(scratch.x[i], scratch.y[i], hr, 0, Math.PI * 2);
+      hasHalos = true;
     }
+    if (hasHalos) ctx.fill();
+
     ctx.fillStyle = palette.textPrimary;
+    const fadeSpan = STAR_FADE_START_ALT_DEG - STAR_FADE_END_ALT_DEG;
     for (let i = 0; i < visible; i++) {
-      const fadeSpan = STAR_FADE_START_ALT_DEG - STAR_FADE_END_ALT_DEG;
-      const fade = clamp((scratch.altitude[i] - STAR_FADE_END_ALT_DEG) / fadeSpan, 0, 1);
-      ctx.globalAlpha = starAlpha(scratch.magnitude[i]) * (0.55 + 0.45 * fade);
-      fillCircle(ctx, scratch.x[i], scratch.y[i], starRadius(scratch.magnitude[i]));
+      const alt = scratch.altitude[i];
+      const fade = alt >= STAR_FADE_START_ALT_DEG
+        ? 1
+        : alt <= STAR_FADE_END_ALT_DEG
+          ? 0
+          : (alt - STAR_FADE_END_ALT_DEG) / fadeSpan;
+      ctx.globalAlpha = scratch.alpha[i] * (0.55 + 0.45 * fade);
+      fillCircle(ctx, scratch.x[i], scratch.y[i], scratch.radius[i]);
     }
     ctx.globalAlpha = 1;
   }
@@ -1108,26 +1181,31 @@ export function createSkyView(canvas, hooks = {}) {
     const track = state.passTrack;
     if (!track || !layout.laidOut) return;
     const { cx, cy, radius } = view;
-    const projected = [];
+    const scratch = acquirePassScratch(track.length);
+    let projectedCount = 0;
     let peakIndex = -1;
     let peakAltitude = -Infinity;
-    for (const point of track) {
+    for (let i = 0; i < track.length; i++) {
+      const point = track[i];
       if (point.altitude <= STAR_FADE_END_ALT_DEG) continue;
       const p = projectHorizontal(point.azimuth, point.altitude, cx, cy, radius, state.headingDeg);
-      projected.push({ x: p.x, y: p.y, timeMs: point.timeMs });
+      scratch.x[projectedCount] = p.x;
+      scratch.y[projectedCount] = p.y;
+      scratch.timeMs[projectedCount] = point.timeMs;
       if (point.altitude > peakAltitude) {
         peakAltitude = point.altitude;
-        peakIndex = projected.length - 1;
+        peakIndex = projectedCount;
       }
+      projectedCount++;
     }
-    if (projected.length < 2) return;
+    if (projectedCount < 2) return;
     const cyan = view.palette.orbitCyanRgb;
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
     ctx.beginPath();
-    ctx.moveTo(projected[0].x, projected[0].y);
-    for (let i = 1; i < projected.length; i++) {
-      ctx.lineTo(projected[i].x, projected[i].y);
+    ctx.moveTo(scratch.x[0], scratch.y[0]);
+    for (let i = 1; i < projectedCount; i++) {
+      ctx.lineTo(scratch.x[i], scratch.y[i]);
     }
     ctx.strokeStyle = rgba(cyan, PASS_ARC_GLOW_ALPHA);
     ctx.lineWidth = PASS_ARC_GLOW_WIDTH_PX;
@@ -1136,14 +1214,14 @@ export function createSkyView(canvas, hooks = {}) {
     ctx.lineWidth = PASS_ARC_CORE_WIDTH_PX;
     ctx.stroke();
     ctx.fillStyle = rgba(cyan, PASS_ARC_ALPHA);
-    fillCircle(ctx, projected[0].x, projected[0].y, PASS_ENDPOINT_RADIUS_PX);
-    const lastIndex = projected.length - 1;
-    fillCircle(ctx, projected[lastIndex].x, projected[lastIndex].y, PASS_ENDPOINT_RADIUS_PX);
-    let checkpointMs = projected[0].timeMs + PASS_CHECKPOINT_STEP_MS;
+    fillCircle(ctx, scratch.x[0], scratch.y[0], PASS_ENDPOINT_RADIUS_PX);
+    const lastIndex = projectedCount - 1;
+    fillCircle(ctx, scratch.x[lastIndex], scratch.y[lastIndex], PASS_ENDPOINT_RADIUS_PX);
+    let checkpointMs = scratch.timeMs[0] + PASS_CHECKPOINT_STEP_MS;
     for (let i = 1; i < lastIndex; i++) {
-      if (projected[i].timeMs >= checkpointMs) {
-        fillCircle(ctx, projected[i].x, projected[i].y, PASS_DOT_RADIUS_PX);
-        while (checkpointMs <= projected[i].timeMs) checkpointMs += PASS_CHECKPOINT_STEP_MS;
+      if (scratch.timeMs[i] >= checkpointMs) {
+        fillCircle(ctx, scratch.x[i], scratch.y[i], PASS_DOT_RADIUS_PX);
+        while (checkpointMs <= scratch.timeMs[i]) checkpointMs += PASS_CHECKPOINT_STEP_MS;
       }
     }
     if (peakIndex > 0 && peakIndex < lastIndex) {
@@ -1151,8 +1229,8 @@ export function createSkyView(canvas, hooks = {}) {
       ctx.lineWidth = PASS_PEAK_RING_WIDTH_PX;
       ctx.beginPath();
       ctx.arc(
-        projected[peakIndex].x,
-        projected[peakIndex].y,
+        scratch.x[peakIndex],
+        scratch.y[peakIndex],
         PASS_PEAK_RING_RADIUS_PX,
         0,
         Math.PI * 2
@@ -1189,40 +1267,53 @@ export function createSkyView(canvas, hooks = {}) {
     const catalog = state.catalog;
     if (!links || !catalog || !links.groups.length) return;
     const { cx, cy, radius, palette } = view;
-    const { azimuths, altitudes } = catalog;
+    const { altitudes, unitX, unitY } = catalog;
     const limitSq = (radius + 2) * (radius + 2);
+    const headingRad = state.headingDeg * DEG2RAD;
+    const cosH = Math.cos(headingRad);
+    const sinH = Math.sin(headingRad);
+    const rCosH = radius * cosH;
+    const rSinH = radius * sinH;
+
     ctx.strokeStyle = rgba(palette.faintRgb, CONSTELLATION_LINE_ALPHA);
     ctx.lineWidth = 1;
+    ctx.beginPath();
     for (const group of links.groups) {
       const indices = group.indices;
       let sumX = 0;
       let sumY = 0;
       let anchors = 0;
-      ctx.beginPath();
       for (let p = 0; p < indices.length; p += 2) {
         const indexA = indices[p];
         const indexB = indices[p + 1];
         const altitudeA = altitudes[indexA];
         const altitudeB = altitudes[indexB];
         if (altitudeA <= STAR_FADE_END_ALT_DEG || altitudeB <= STAR_FADE_END_ALT_DEG) continue;
-        const pointA = projectHorizontal(azimuths[indexA], altitudeA, cx, cy, radius, state.headingDeg);
-        const pointB = projectHorizontal(azimuths[indexB], altitudeB, cx, cy, radius, state.headingDeg);
-        const dxA = pointA.x - cx;
-        const dyA = pointA.y - cy;
-        const dxB = pointB.x - cx;
-        const dyB = pointB.y - cy;
-        if (dxA * dxA + dyA * dyA > limitSq && dxB * dxB + dyB * dyB > limitSq) continue;
-        ctx.moveTo(pointA.x, pointA.y);
-        ctx.lineTo(pointB.x, pointB.y);
-        sumX += pointA.x + pointB.x;
-        sumY += pointA.y + pointB.y;
+        const uxA = unitX[indexA];
+        const uyA = unitY[indexA];
+        const pxA = uxA * rCosH + uyA * rSinH;
+        const pyA = uyA * rCosH - uxA * rSinH;
+        const uxB = unitX[indexB];
+        const uyB = unitY[indexB];
+        const pxB = uxB * rCosH + uyB * rSinH;
+        const pyB = uyB * rCosH - uxB * rSinH;
+        if (pxA * pxA + pyA * pyA > limitSq && pxB * pxB + pyB * pyB > limitSq) continue;
+        const xA = cx + pxA;
+        const yA = cy + pyA;
+        const xB = cx + pxB;
+        const yB = cy + pyB;
+        ctx.moveTo(xA, yA);
+        ctx.lineTo(xB, yB);
+        sumX += xA + xB;
+        sumY += yA + yB;
         anchors += 2;
       }
-      ctx.stroke();
       group.centroidX = anchors ? sumX / anchors : 0;
       group.centroidY = anchors ? sumY / anchors : 0;
       group.anchorCount = anchors;
     }
+    ctx.stroke();
+
     ctx.font = `500 ${CONSTELLATION_FONT_SIZE_PX}px ${FONT_TELEMETRY}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -1335,40 +1426,77 @@ export function createSkyView(canvas, hooks = {}) {
     const cx = layout.centerX;
     const cy = layout.centerY;
     const radius = layout.radius;
-    const candidates = [];
+    const headingRad = state.headingDeg * DEG2RAD;
+    const cosH = Math.cos(headingRad);
+    const sinH = Math.sin(headingRad);
+    const rCosH = radius * cosH;
+    const rSinH = radius * sinH;
+    const maxCenterDistSq = (radius + 2) * (radius + 2);
+    const tapRadiusSq = TAP_PROXIMITY_RADIUS_PX * TAP_PROXIMITY_RADIUS_PX;
+
+    let bestStar = null;
+    let bestStarDistSq = Infinity;
     const catalog = state.catalog;
     if (catalog) {
+      const { altitudes, unitX, unitY, magnitudes } = catalog;
       for (let i = 0; i < catalog.count; i++) {
-        const altitude = catalog.altitudes[i];
+        const altitude = altitudes[i];
         if (altitude <= STAR_FADE_END_ALT_DEG) continue;
-        const point = projectHorizontal(catalog.azimuths[i], altitude, cx, cy, radius, state.headingDeg);
-        const dxCenter = point.x - cx;
-        const dyCenter = point.y - cy;
-        if (dxCenter * dxCenter + dyCenter * dyCenter > (radius + 2) * (radius + 2)) continue;
-        candidates.push({
-          kind: "star",
-          index: i,
-          x: point.x,
-          y: point.y,
-          magnitude: catalog.magnitudes[i]
-        });
+        const px = unitX[i] * rCosH + unitY[i] * rSinH;
+        const py = unitY[i] * rCosH - unitX[i] * rSinH;
+        if (px * px + py * py > maxCenterDistSq) continue;
+        const starX = cx + px;
+        const starY = cy + py;
+        const dx = starX - x;
+        const dy = starY - y;
+        const distSq = dx * dx + dy * dy;
+        if (distSq > tapRadiusSq) continue;
+        const mag = magnitudes[i];
+        if (!bestStar || mag < bestStar.magnitude || (mag === bestStar.magnitude && distSq < bestStarDistSq)) {
+          bestStar = {
+            kind: "star",
+            index: i,
+            x: starX,
+            y: starY,
+            magnitude: mag
+          };
+          bestStarDistSq = distSq;
+        }
       }
     }
+
+    let bestBody = null;
+    let bestBodyDistSq = Infinity;
+    const bodyMaxCenterSq = (radius + 6) * (radius + 6);
     for (const body of state.bodies) {
       if (body.altitude <= STAR_FADE_END_ALT_DEG) continue;
       const point = projectHorizontal(body.azimuth, body.altitude, cx, cy, radius, state.headingDeg);
       const dxCenter = point.x - cx;
       const dyCenter = point.y - cy;
-      if (dxCenter * dxCenter + dyCenter * dyCenter > (radius + 6) * (radius + 6)) continue;
-      candidates.push({
-        kind: "body",
-        name: body.name,
-        x: point.x,
-        y: point.y,
-        magnitude: body.magnitude
-      });
+      if (dxCenter * dxCenter + dyCenter * dyCenter > bodyMaxCenterSq) continue;
+      const dx = point.x - x;
+      const dy = point.y - y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq > tapRadiusSq) continue;
+      if (!bestBody || body.magnitude < bestBody.magnitude || (body.magnitude === bestBody.magnitude && distSq < bestBodyDistSq)) {
+        bestBody = {
+          kind: "body",
+          name: body.name,
+          x: point.x,
+          y: point.y,
+          magnitude: body.magnitude
+        };
+        bestBodyDistSq = distSq;
+      }
     }
-    return pickTapTarget(candidates, x, y, TAP_PROXIMITY_RADIUS_PX);
+
+    if (bestStar && bestBody) {
+      if (bestBody.magnitude < bestStar.magnitude || (bestBody.magnitude === bestStar.magnitude && bestBodyDistSq < bestStarDistSq)) {
+        return bestBody;
+      }
+      return bestStar;
+    }
+    return bestBody || bestStar || null;
   }
 
   function selectionScreenPoint(selection) {
@@ -1502,18 +1630,17 @@ export function createSkyView(canvas, hooks = {}) {
   }
 
   function resolveTargetLock(azimuthDeg, altitudeDeg) {
-    const bodyCandidates = [];
-    for (const body of state.bodies) {
-      bodyCandidates.push({
+    let lock = pickTargetLock(state.bodies, azimuthDeg, altitudeDeg);
+    if (lock) {
+      return {
         kind: "body",
-        name: body.name,
-        azimuth: body.azimuth,
-        altitude: body.altitude,
-        magnitude: body.magnitude
-      });
+        name: lock.name,
+        azimuth: lock.azimuth,
+        altitude: lock.altitude,
+        magnitude: lock.magnitude
+      };
     }
-    let lock = pickTargetLock(bodyCandidates, azimuthDeg, altitudeDeg);
-    if (!lock && state.catalog) {
+    if (state.catalog) {
       const catalog = state.catalog;
       let bestIndex = -1;
       let bestSeparation = Infinity;
@@ -1540,7 +1667,7 @@ export function createSkyView(canvas, hooks = {}) {
         }
       }
       if (bestIndex >= 0) {
-        lock = {
+        return {
           kind: "star",
           index: bestIndex,
           name: starDisplayName(bestIndex),
@@ -1550,7 +1677,7 @@ export function createSkyView(canvas, hooks = {}) {
         };
       }
     }
-    return lock;
+    return null;
   }
 
   function drawCrosshairPath(cx, cy, arm, gap, ringRadius) {
@@ -1744,7 +1871,7 @@ export function createSkyView(canvas, hooks = {}) {
 
   function render() {
     if (layout.cssWidth <= 0 || layout.cssHeight <= 0) return false;
-    const palette = readPalette(doc, win);
+    const palette = getPalette();
     const view = resolveLayout(palette);
     ctx.setTransform(layout.pixelRatio, 0, 0, layout.pixelRatio, 0, 0);
     ctx.clearRect(0, 0, layout.cssWidth, layout.cssHeight);
@@ -1945,11 +2072,26 @@ export function createSkyView(canvas, hooks = {}) {
     }
     reducedMotionQuery = null;
     win.removeEventListener("resize", onWindowResize);
+    if (typeof doc.removeEventListener === "function") {
+      doc.removeEventListener("visibilitychange", onVisibilityChange);
+    }
     canvas.removeEventListener("pointerdown", handlePointerDown);
     canvas.removeEventListener("pointermove", handlePointerMove);
     canvas.removeEventListener("pointerup", handlePointerEnd);
     canvas.removeEventListener("pointercancel", handlePointerEnd);
     canvas.removeEventListener("lostpointercapture", handlePointerEnd);
+  }
+
+  function onVisibilityChange() {
+    if (state.destroyed) return;
+    if (doc?.hidden === true) {
+      if (state.frameId !== null) {
+        win.cancelAnimationFrame(state.frameId);
+        state.frameId = null;
+      }
+    } else if (state.dirty) {
+      scheduleFrame();
+    }
   }
 
   function onReducedMotionChange(event) {
@@ -1967,6 +2109,9 @@ export function createSkyView(canvas, hooks = {}) {
   canvas.addEventListener("pointercancel", handlePointerEnd);
   canvas.addEventListener("lostpointercapture", handlePointerEnd);
   win.addEventListener("resize", onWindowResize);
+  if (typeof doc.addEventListener === "function") {
+    doc.addEventListener("visibilitychange", onVisibilityChange);
+  }
 
   if (typeof win.ResizeObserver === "function") {
     resizeObserver = new win.ResizeObserver(syncSize);

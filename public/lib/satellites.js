@@ -1273,12 +1273,38 @@ export function createIssPassPlanner(doc, options = {}) {
     applyLocation(event?.detail);
   }
 
+  let timerId = null;
+
+  function startTicker() {
+    stopTicker();
+    if (state.destroyed || doc?.hidden === true || typeof win.setInterval !== "function") return;
+    timerId = win.setInterval(tick, PASS_TICK_MS);
+  }
+
+  function stopTicker() {
+    if (timerId !== null && typeof win.clearInterval === "function") {
+      win.clearInterval(timerId);
+    }
+    timerId = null;
+  }
+
+  function onVisibilityChange() {
+    if (state.destroyed) return;
+    if (doc?.hidden === true) {
+      stopTicker();
+    } else {
+      tick();
+      startTicker();
+    }
+  }
+
   els.button.addEventListener("click", onButtonClick);
   if (typeof doc.addEventListener === "function") {
     doc.addEventListener("locationchange", onLocationChange);
+    doc.addEventListener("visibilitychange", onVisibilityChange);
   }
 
-  const timerId = typeof win.setInterval === "function" ? win.setInterval(tick, PASS_TICK_MS) : null;
+  startTicker();
 
   renderStandbyCard();
   applyLocation(loadStoredLocation());
@@ -1297,9 +1323,10 @@ export function createIssPassPlanner(doc, options = {}) {
     destroy() {
       if (state.destroyed) return;
       state.destroyed = true;
-      if (timerId !== null && typeof win.clearInterval === "function") win.clearInterval(timerId);
+      stopTicker();
       if (typeof doc.removeEventListener === "function") {
         doc.removeEventListener("locationchange", onLocationChange);
+        doc.removeEventListener("visibilitychange", onVisibilityChange);
       }
       if (typeof els.button.removeEventListener === "function") {
         els.button.removeEventListener("click", onButtonClick);
@@ -1869,13 +1896,38 @@ export function createSatelliteFleet(doc, options = {}) {
       chip.el.addEventListener("click", chip.handler);
     }
   }
+  let timerId = null;
+
+  function startTicker() {
+    stopTicker();
+    if (state.destroyed || doc?.hidden === true || typeof win.setInterval !== "function") return;
+    timerId = win.setInterval(tick, PASS_TICK_MS);
+  }
+
+  function stopTicker() {
+    if (timerId !== null && typeof win.clearInterval === "function") {
+      win.clearInterval(timerId);
+    }
+    timerId = null;
+  }
+
+  function onVisibilityChange() {
+    if (state.destroyed) return;
+    if (doc?.hidden === true) {
+      stopTicker();
+    } else {
+      tick();
+      startTicker();
+    }
+  }
+
   els.button.addEventListener("click", onButtonClick);
   if (typeof doc.addEventListener === "function") {
     doc.addEventListener("locationchange", onLocationChange);
+    doc.addEventListener("visibilitychange", onVisibilityChange);
   }
 
-  const timerId =
-    typeof win.setInterval === "function" ? win.setInterval(tick, PASS_TICK_MS) : null;
+  startTicker();
 
   syncChips();
   renderPositionStandby(
@@ -1911,9 +1963,10 @@ export function createSatelliteFleet(doc, options = {}) {
     destroy() {
       if (state.destroyed) return;
       state.destroyed = true;
-      if (timerId !== null && typeof win.clearInterval === "function") win.clearInterval(timerId);
+      stopTicker();
       if (typeof doc.removeEventListener === "function") {
         doc.removeEventListener("locationchange", onLocationChange);
+        doc.removeEventListener("visibilitychange", onVisibilityChange);
       }
       if (typeof els.button.removeEventListener === "function") {
         els.button.removeEventListener("click", onButtonClick);

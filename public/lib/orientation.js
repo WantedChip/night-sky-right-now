@@ -249,6 +249,13 @@ export function createOrientationController(doc, options = {}) {
     activate();
   }
 
+  function onVisibilityChange() {
+    if (state.destroyed) return;
+    if (doc?.hidden === true) {
+      if (state.active) cancelStreamWatchdog();
+    }
+  }
+
   function destroy() {
     if (state.destroyed) return;
     deactivate();
@@ -259,6 +266,9 @@ export function createOrientationController(doc, options = {}) {
     }
     button.disabled = true;
     button.removeEventListener("click", clickHandler);
+    if (typeof doc.removeEventListener === "function") {
+      doc.removeEventListener("visibilitychange", onVisibilityChange);
+    }
   }
 
   const clickHandler = () => {
@@ -267,6 +277,9 @@ export function createOrientationController(doc, options = {}) {
 
   button.disabled = false;
   button.addEventListener("click", clickHandler);
+  if (typeof doc.addEventListener === "function") {
+    doc.addEventListener("visibilitychange", onVisibilityChange);
+  }
 
   return {
     isActive: () => state.active,

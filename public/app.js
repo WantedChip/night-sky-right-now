@@ -1032,14 +1032,25 @@ function createDashboard(doc, options = {}) {
     update();
   }
 
-  win.addEventListener("locationchange", (event) => applyLocation(event.detail));
-  win.setInterval(() => {
+  const onLocationChange = (event) => applyLocation(event.detail);
+  win.addEventListener("locationchange", onLocationChange);
+  const intervalId = win.setInterval(() => {
+    if (doc?.hidden === true) return;
     if (!isFrozen()) update(getTime());
   }, REFRESH_INTERVAL_MS);
   loadShowers();
   applyLocation(loadStoredLocation());
 
-  return { update, applyLocation };
+  return {
+    update,
+    applyLocation,
+    destroy() {
+      if (typeof win.clearInterval === "function") win.clearInterval(intervalId);
+      if (typeof win.removeEventListener === "function") {
+        win.removeEventListener("locationchange", onLocationChange);
+      }
+    }
+  };
 }
 
 export function initDashboard(doc = document, options = {}) {
@@ -1253,17 +1264,26 @@ function createSkyViewController(doc, options = {}) {
     }
   }
 
+  const onDrawerCloseClick = () => skyview.clearSelection();
   if (els.drawerClose) {
     els.drawerClose.disabled = false;
-    els.drawerClose.addEventListener("click", () => skyview.clearSelection());
+    els.drawerClose.addEventListener("click", onDrawerCloseClick);
   }
+  const onDrawerTransitionEnd = (event) => {
+    if (event.target === els.drawer && !drawerOpen) {
+      els.drawer.setAttribute("hidden", "");
+    }
+  };
   if (els.drawer) {
-    els.drawer.addEventListener("transitionend", (event) => {
-      if (event.target === els.drawer && !drawerOpen) {
-        els.drawer.setAttribute("hidden", "");
-      }
-    });
+    els.drawer.addEventListener("transitionend", onDrawerTransitionEnd);
   }
+  const onKeyDown = (event) => {
+    if (event.key !== "Escape" || !drawerOpen) return;
+    const dialog = byId("location-dialog");
+    if (dialog && dialog.open) return;
+    event.preventDefault();
+    skyview.clearSelection();
+  };
   doc.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || !drawerOpen) return;
     const dialog = byId("location-dialog");
@@ -1276,14 +1296,16 @@ function createSkyViewController(doc, options = {}) {
     toggleButton.setAttribute("aria-pressed", String(overlaysEnabled));
   }
 
+  const onToggleClick = () => {
+    overlaysEnabled = !overlaysEnabled;
+    skyview.setOverlaysEnabled(overlaysEnabled);
+    writeOverlayPreference(win.localStorage, overlaysEnabled);
+    syncToggleButton();
+  };
+
   if (toggleButton) {
     syncToggleButton();
-    toggleButton.addEventListener("click", () => {
-      overlaysEnabled = !overlaysEnabled;
-      skyview.setOverlaysEnabled(overlaysEnabled);
-      writeOverlayPreference(win.localStorage, overlaysEnabled);
-      syncToggleButton();
-    });
+    toggleButton.addEventListener("click", onToggleClick);
   }
 
   function applyLocation(record) {
@@ -1330,15 +1352,42 @@ function createSkyViewController(doc, options = {}) {
     renderVisibleList(moment);
   }
 
-  win.addEventListener("locationchange", (event) => applyLocation(event.detail));
-  win.setInterval(onIntervalTick, REFRESH_INTERVAL_MS);
+  const onLocationChange = (event) => applyLocation(event.detail);
+  win.addEventListener("locationchange", onLocationChange);
+  const intervalId = win.setInterval(() => {
+    if (doc?.hidden === true) return;
+    onIntervalTick();
+  }, REFRESH_INTERVAL_MS);
   applyLocation(loadStoredLocation());
   skyview.setTime(new Date());
   canvas.skyViewController = skyview;
   return {
     ...skyview,
     applyTimeChange,
-    setOnCompassExit
+    setOnCompassExit,
+    destroy() {
+      if (drawerHideTimer !== null) {
+        win.clearTimeout(drawerHideTimer);
+        drawerHideTimer = null;
+      }
+      if (typeof win.clearInterval === "function") win.clearInterval(intervalId);
+      if (typeof win.removeEventListener === "function") {
+        win.removeEventListener("locationchange", onLocationChange);
+      }
+      if (typeof doc.removeEventListener === "function") {
+        doc.removeEventListener("keydown", onKeyDown);
+      }
+      if (els.drawer && typeof els.drawer.removeEventListener === "function") {
+        els.drawer.removeEventListener("transitionend", onDrawerTransitionEnd);
+      }
+      if (els.drawerClose && typeof els.drawerClose.removeEventListener === "function") {
+        els.drawerClose.removeEventListener("click", onDrawerCloseClick);
+      }
+      if (toggleButton && typeof toggleButton.removeEventListener === "function") {
+        toggleButton.removeEventListener("click", onToggleClick);
+      }
+      if (typeof skyview.destroy === "function") skyview.destroy();
+    }
   };
 }
 
@@ -1605,6 +1654,7 @@ export function initApp(doc = document) {
   let trackedRisePass = null;
   let lastRiseAnnouncedKey = null;
   function maybeAnnouncePassRise() {
+    if (doc?.hidden === true) return;
     const pass = trackedRisePass;
     if (!pass || !Number.isFinite(pass.startMs)) return;
     const nowMs = Date.now();
@@ -1666,11 +1716,13 @@ export function initApp(doc = document) {
     timeControl.setObserver(cachedObserver);
   }
 
-  win.addEventListener("locationchange", (event) => applyLocationToTimeControl(event.detail));
+  const onLocationChange = (event) => applyLocationToTimeControl(event.detail);
+  win.addEventListener("locationchange", onLocationChange);
   applyLocationToTimeControl(loadStoredLocation());
 
+  let onTimeChange = null;
   if (timeControl) {
-    win.addEventListener("timechange", (event) => {
+    onTimeChange = (event) => {
       const detail = event.detail || {};
       const moment = detail.targetTime instanceof Date &&
         Number.isFinite(detail.targetTime.getTime())
@@ -1680,10 +1732,11 @@ export function initApp(doc = document) {
       if (dashboard) dashboard.update(moment);
       if (skyClarity) skyClarity.applyTimeChange(moment);
       if (stargazeScore) stargazeScore.applyTimeChange(moment);
-    });
+    };
+    win.addEventListener("timechange", onTimeChange);
   }
 
-  win.setInterval(() => {
+  const passRiseIntervalId = win.setInterval(() => {
     if (!isFrozen()) maybeAnnouncePassRise();
   }, REFRESH_INTERVAL_MS);
 
@@ -1692,7 +1745,30 @@ export function initApp(doc = document) {
   const errorBoundary = initGlobalErrorBoundary(win);
   const scotopic = initScotopicToggle(doc, win);
 
-  return { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet, spaceWeather, skyClarity, stargazeScore, orientation, offlineBanner, serviceWorker, errorBoundary, scotopic };
+  function destroy() {
+    if (typeof win.clearInterval === "function") win.clearInterval(passRiseIntervalId);
+    if (typeof win.removeEventListener === "function") {
+      win.removeEventListener("locationchange", onLocationChange);
+      if (onTimeChange) win.removeEventListener("timechange", onTimeChange);
+    }
+    if (dashboard && typeof dashboard.destroy === "function") dashboard.destroy();
+    if (sky && typeof sky.destroy === "function") sky.destroy();
+    if (timeControl && typeof timeControl.destroy === "function") timeControl.destroy();
+    if (issTracker && typeof issTracker.destroy === "function") issTracker.destroy();
+    if (issPassPlanner && typeof issPassPlanner.destroy === "function") issPassPlanner.destroy();
+    if (satelliteFleet && typeof satelliteFleet.destroy === "function") satelliteFleet.destroy();
+    if (spaceWeather && typeof spaceWeather.destroy === "function") spaceWeather.destroy();
+    if (skyClarity && typeof skyClarity.destroy === "function") skyClarity.destroy();
+    if (stargazeScore && typeof stargazeScore.destroy === "function") stargazeScore.destroy();
+    if (orientation && typeof orientation.destroy === "function") orientation.destroy();
+    if (offlineBanner && typeof offlineBanner.dispose === "function") offlineBanner.dispose();
+    if (errorBoundary && typeof errorBoundary.dispose === "function") errorBoundary.dispose();
+    if (scotopic && typeof scotopic.dispose === "function") scotopic.dispose();
+  }
+
+  const app = { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet, spaceWeather, skyClarity, stargazeScore, orientation, offlineBanner, serviceWorker, errorBoundary, scotopic };
+  app.destroy = destroy;
+  return app;
 }
 
 if (
