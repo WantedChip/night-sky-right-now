@@ -481,7 +481,7 @@ test("sw.js wires install, activate and fetch lifecycle handlers for real worker
   );
 });
 
-test("index.html ships a hidden offline status banner wired for assistive tech", () => {
+test("index.html ships a hidden offline status pill wired for assistive tech", () => {
   const html = fs.readFileSync(path.join(publicDir, "index.html"), "utf8");
   const bannerTagMatch = html.match(/<div id="offline-banner"[^>]*>/);
 
@@ -493,7 +493,15 @@ test("index.html ships a hidden offline status banner wired for assistive tech",
   assert.ok(tag.includes('role="status"'), "banner must be announced politely as a status region");
   assert.ok(tag.includes('aria-live="polite"'), "banner must use a polite live region");
   assert.ok(/\bhidden\b/.test(tag), "banner must start hidden while online by default");
-  assert.ok(html.includes("[ OFFLINE ]"), "banner copy must carry the instrument-style OFFLINE tag");
+  const bannerContent = html.slice(
+    html.indexOf(bannerTagMatch[0]) + bannerTagMatch[0].length,
+    html.indexOf("</div>", html.indexOf(bannerTagMatch[0]))
+  ).trim();
+  assert.equal(
+    bannerContent,
+    "[ 📡 OFFLINE MODE — SHOWING CACHED DATA ]",
+    "the pill must carry the phase-literal offline mode copy"
+  );
 });
 
 test("styles.css styles the offline banner with token-driven rules and keeps the sheet balanced", () => {
@@ -501,8 +509,12 @@ test("styles.css styles the offline banner with token-driven rules and keeps the
 
   assert.ok(/\.offline-banner \{[\s\S]*?z-index:\s*80;/.test(css), "banner must layer above toasts but below dialogs");
   assert.ok(/\.offline-banner \{[\s\S]*?font-family:\s*var\(--font-telemetry\)/.test(css));
-  assert.ok(/\.offline-banner \{[\s\S]*?border-bottom:[\s\S]*?var\(--color-celestial-gold\)/.test(css));
+  assert.ok(/\.offline-banner \{[\s\S]*?border:[\s\S]*?var\(--color-celestial-amber\)/.test(css), "the pill must use the amber degradation accent");
+  assert.ok(/\.offline-banner \{[\s\S]*?color:\s*var\(--color-celestial-amber\)/.test(css));
+  assert.ok(/\.offline-banner \{[\s\S]*?border-radius:\s*var\(--radius-full\)/.test(css), "the indicator must render as a top pill");
   assert.ok(/\.offline-banner\[hidden\] \{[\s\S]*?display:\s*none;/.test(css), "hidden attribute must fully remove the banner");
+
+  assert.ok(/\.pass-badge\.is-degraded \{[\s\S]*?var\(--color-celestial-amber\)/.test(css), "cards need an amber degraded-state badge variant");
 
   const opens = (css.match(/\{/g) || []).length;
   const closes = (css.match(/\}/g) || []).length;

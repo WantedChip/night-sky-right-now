@@ -17,6 +17,7 @@ import {
   CIVIL_DARK_SUN_ALT_DEG,
   OUTLOOK_PROBE_MAX,
   STARGAZE_POLL_MS,
+  OFFLINE_MODE_LABEL,
   moonDarknessScore,
   twilightScore,
   twilightBandName,
@@ -766,6 +767,82 @@ test("weather failure degrades to astronomical scoring with honest unknown-cloud
   );
   card.setSelectedPass({ startMs: T0 + 15 * MINUTE_MS, endMs: T0 + 45 * MINUTE_MS });
   assert.equal(env.els["iss-cloud-badge"].textContent, "[ CLOUD OUTLOOK UNAVAILABLE ]");
+
+  card.destroy();
+});
+
+test("composeScorePlain swaps the unknown-cloud sentence for the phase's offline label on demand", () => {
+  assert.equal(OFFLINE_MODE_LABEL, "Offline Mode: Weather data unavailable \u2014 calculated purely from astronomical darkness");
+  const base = {
+    illuminationFraction: 0.2,
+    moonAltitudeDeg: -5,
+    moonPhaseName: "Waxing Crescent",
+    darknessUntilLabel: "04:18 AM"
+  };
+  assert.equal(
+    composeScorePlain({ ...base, cloudPercent: null, offlineMode: true }),
+    "Moon is 20% waxing crescent below the horizon, " + OFFLINE_MODE_LABEL + ", true darkness until 04:18 AM."
+  );
+  assert.equal(
+    composeScorePlain({ ...base, cloudPercent: null }),
+    "Moon is 20% waxing crescent below the horizon, cloud outlook unavailable, true darkness until 04:18 AM.",
+    "connected transient outages keep the original wording"
+  );
+  assert.equal(
+    composeScorePlain({ ...base, cloudPercent: null, offlineMode: false }),
+    composeScorePlain({ ...base, cloudPercent: null }),
+    "offlineMode defaults to false"
+  );
+  assert.equal(
+    composeScorePlain({ cloudPercent: 12, offlineMode: true }),
+    "skies 12% clouds.",
+    "known clouds are never replaced by the offline sentence"
+  );
+});
+
+test("offline mode swaps the unknown-cloud sentence for the phase label only while disconnected", async () => {
+  const env = createCardEnvironment();
+  const card = createStargazeScoreCard({
+    doc: env.doc,
+    weatherFeed: createWeatherFeedStub({ fail: true }),
+    auroraFeed: createAuroraFeedStub({ kp: 6.3 }),
+    getTime: createFixedClock(NOW_MS),
+    isOffline: () => true
+  });
+  env.win.fire("locationchange", { lat: LAT, lon: LON });
+  await flush();
+
+  assert.match(env.els["score-plain"].textContent, /Offline Mode: Weather data unavailable/);
+  assert.match(env.els["score-plain"].textContent, /calculated purely from astronomical darkness/);
+  assert.doesNotMatch(env.els["score-plain"].textContent, /cloud outlook unavailable/);
+  assert.match(env.els["score-hero-value"].textContent, /^\d+$/, "astronomical score still renders while offline");
+  assert.equal(env.els["score-verdict"].hidden, false);
+
+  const onlineEnv = createCardEnvironment();
+  const onlineCard = createStargazeScoreCard({
+    doc: onlineEnv.doc,
+    weatherFeed: createWeatherFeedStub({ fail: true }),
+    auroraFeed: createAuroraFeedStub({ kp: 6.3 }),
+    getTime: createFixedClock(NOW_MS)
+  });
+  onlineEnv.win.fire("locationchange", { lat: LAT, lon: LON });
+  await flush();
+  assert.match(onlineEnv.els["score-plain"].textContent, /cloud outlook unavailable/, "connected transient outages keep the original copy");
+  onlineCard.destroy();
+
+  const cachedEnv = createCardEnvironment();
+  const cachedCard = createStargazeScoreCard({
+    doc: cachedEnv.doc,
+    weatherFeed: createWeatherFeedStub(),
+    auroraFeed: createAuroraFeedStub({ kp: 6.3 }),
+    getTime: createFixedClock(NOW_MS),
+    isOffline: () => true
+  });
+  cachedEnv.win.fire("locationchange", { lat: LAT, lon: LON });
+  await flush();
+  assert.match(cachedEnv.els["score-plain"].textContent, /skies 5% clouds/, "cached cloud data still shows while offline");
+  assert.doesNotMatch(cachedEnv.els["score-plain"].textContent, /Offline Mode/);
+  cachedCard.destroy();
 
   card.destroy();
 });

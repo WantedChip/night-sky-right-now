@@ -7,6 +7,7 @@ import {
   AURORA_TTL_MS,
   AURORA_STORAGE_KEY,
   AURORA_FETCH_TIMEOUT_MS,
+  AURORA_RETRY_MS,
   AURORA_POLL_MS,
   AURORA_RECORD_VERSION,
   ODDS_WINDOW_LAT_DEG,
@@ -65,8 +66,10 @@ function createElementStub(overrides = {}) {
 
 function createCardEnvironment({ omit = null } = {}) {
   const intervals = [];
+  const timeouts = [];
   let nextId = 1;
   const clearedIds = [];
+  const clearedTimeoutIds = [];
   const winListeners = new Map();
   const win = {
     setInterval(fn, ms) {
@@ -78,6 +81,16 @@ function createCardEnvironment({ omit = null } = {}) {
       clearedIds.push(id);
       const index = intervals.findIndex((entry) => entry.id === id);
       if (index >= 0) intervals.splice(index, 1);
+    },
+    setTimeout(fn, ms) {
+      const id = nextId++;
+      timeouts.push({ id, fn, ms });
+      return id;
+    },
+    clearTimeout(id) {
+      clearedTimeoutIds.push(id);
+      const index = timeouts.findIndex((entry) => entry.id === id);
+      if (index >= 0) timeouts.splice(index, 1);
     },
     addEventListener(type, fn) {
       if (!winListeners.has(type)) winListeners.set(type, []);
@@ -100,7 +113,7 @@ function createCardEnvironment({ omit = null } = {}) {
     getElementById: (id) => (elements.has(id) ? elements.get(id) : null)
   };
   const els = Object.fromEntries([...elements.entries()]);
-  return { win, doc, els, intervals, clearedIds, winListeners };
+  return { win, doc, els, intervals, timeouts, clearedIds, clearedTimeoutIds, winListeners };
 }
 
 function createStorageStub(initial = {}) {
@@ -167,7 +180,8 @@ test("aurora module pins NOAA SWPC endpoints and cache constants", () => {
   assert.equal(OVATION_ENDPOINT, "https://services.swpc.noaa.gov/json/ovation_aurora_latest.json");
   assert.equal(AURORA_TTL_MS, 900000);
   assert.equal(AURORA_STORAGE_KEY, "nightsky_aurora_data");
-  assert.equal(AURORA_FETCH_TIMEOUT_MS, 15000);
+  assert.equal(AURORA_FETCH_TIMEOUT_MS, 8000, "per-attempt timeout must be the phase-pinned 8 seconds");
+  assert.equal(AURORA_RETRY_MS, 30000, "degraded cards advertise their next automatic retry");
   assert.ok(AURORA_POLL_MS > 0 && AURORA_POLL_MS <= MINUTE_MS);
   assert.equal(AURORA_RECORD_VERSION, 1);
   assert.equal(ODDS_WINDOW_LAT_DEG, 3);
@@ -414,7 +428,12 @@ test("aurora feed degrades to stale cached data on failure and rejects only when
   let clockMs = Date.UTC(2026, 7, 23, 10, 0, 0);
 
   const failingEmpty = createFetchStub({}, { failures: [0, 1] });
-  const emptyFeed = createAuroraFeed({ fetchImpl: failingEmpty, storage, now: () => clockMs });
+  const emptyFeed = createAuroraFeed({
+    fetchImpl: failingEmpty,
+    storage,
+    now: () => clockMs,
+    retry: { sleep: async () => {} }
+  });
   await assert.rejects(() => emptyFeed.getSpaceWeather());
 
   const seedFetch = createFetchStub({
@@ -428,7 +447,8 @@ test("aurora feed degrades to stale cached data on failure and rejects only when
   const failingFeed = createAuroraFeed({
     fetchImpl: createFetchStub({}, { failures: [0, 1] }),
     storage,
-    now: () => clockMs
+    now: () => clockMs,
+    retry: { sleep: async () => {} }
   });
   const stale = await failingFeed.getSpaceWeather();
   assert.equal(stale.source, "stale");
@@ -440,7 +460,8 @@ test("aurora feed degrades to stale cached data on failure and rejects only when
   const corruptFeed = createAuroraFeed({
     fetchImpl: createFetchStub({}, { failures: [0, 1] }),
     storage: corruptStorage,
-    now: () => clockMs
+    now: () => clockMs,
+    retry: { sleep: async () => {} }
   });
   await assert.rejects(() => corruptFeed.getSpaceWeather());
 
@@ -450,7 +471,8 @@ test("aurora feed degrades to stale cached data on failure and rejects only when
   const wrongShapeFeed = createAuroraFeed({
     fetchImpl: createFetchStub({}, { failures: [0, 1] }),
     storage: wrongShapeStorage,
-    now: () => clockMs
+    now: () => clockMs,
+    retry: { sleep: async () => {} }
   });
   await assert.rejects(() => wrongShapeFeed.getSpaceWeather());
 });
@@ -463,13 +485,42 @@ test("aurora feed survives an OVATION-only outage with honest null coordinates",
     }
     return { ok: false, status: 503, json: async () => null };
   };
-  const feed = createAuroraFeed({ fetchImpl, storage, now: () => Date.UTC(2026, 7, 23, 10) });
+  const feed = createAuroraFeed({
+    fetchImpl,
+    storage,
+    now: () => Date.UTC(2026, 7, 23, 10),
+    retry: { sleep: async () => {} }
+  });
   const partial = await feed.getSpaceWeather();
   assert.equal(partial.source, "live");
   assert.equal(partial.kp, 5.33);
   assert.equal(partial.coordinates, null);
   assert.equal(partial.forecastTime, null);
   assert.ok(storage.__map.has(AURORA_STORAGE_KEY));
+});
+
+test("aurora feed retries a transient Kp outage through the resilience engine before failing", async () => {
+  const storage = createStorageStub();
+  let attempts = 0;
+  const fetchImpl = async (url) => {
+    if (url === OVATION_URL) {
+      return { ok: true, status: 200, json: async () => ovationPayload() };
+    }
+    attempts++;
+    if (attempts < 3) return { ok: false, status: 503, json: async () => null };
+    return { ok: true, status: 200, json: async () => liveStyleKpPayload() };
+  };
+  const sleeps = [];
+  const feed = createAuroraFeed({
+    fetchImpl,
+    storage,
+    now: () => Date.UTC(2026, 7, 23, 10),
+    retry: { sleep: async (ms) => sleeps.push(ms) }
+  });
+  const recovered = await feed.getSpaceWeather();
+  assert.equal(recovered.source, "live", "a transient outage must recover inside one poll cycle");
+  assert.equal(recovered.kp, 5.33);
+  assert.deepEqual(sleeps, [1000, 2000], "backoff must grow exponentially from the pinned base");
 });
 
 test("aurora feed dedupes concurrent callers onto one request pair", async () => {
@@ -628,10 +679,12 @@ test("space weather card renders stale and offline degradation states honestly",
   staleCard.destroy();
 
   const offlineEnv = createCardEnvironment();
+  let swAttempts = 0;
   const offlineCard = createSpaceWeatherCard({
     doc: offlineEnv.doc,
     feed: {
       getSpaceWeather: async () => {
+        swAttempts++;
         throw new Error("down");
       }
     },
@@ -639,8 +692,12 @@ test("space weather card renders stale and offline degradation states honestly",
   });
   assert.ok(offlineCard);
   await flush();
-  assert.equal(offlineEnv.els["kp-badge"].textContent, "[ OFFLINE ]");
-  assert.match(offlineEnv.els["kp-badge"].className, /is-offline/);
+  assert.equal(
+    offlineEnv.els["kp-badge"].textContent,
+    "[ SPACE WEATHER OFFLINE \u2014 RETRYING IN 30S ]",
+    "failure must surface the phase's degraded recovery badge"
+  );
+  assert.match(offlineEnv.els["kp-badge"].className, /is-degraded/);
   assert.equal(offlineEnv.els["kp-value"].textContent, "Kp \u2014");
   assert.equal(
     offlineEnv.els["kp-plain"].textContent,
@@ -651,7 +708,15 @@ test("space weather card renders stale and offline degradation states honestly",
     offlineEnv.els["kp-strip"].textContent,
     "KP \u2014 \u00B7 CLASS \u2014 \u00B7 ODDS \u2014"
   );
+  assert.equal(offlineEnv.timeouts.length, 1, "a fast automatic retry must be armed after failure");
+  assert.equal(offlineEnv.timeouts[0].ms, AURORA_RETRY_MS);
+
+  const armed = offlineEnv.timeouts.pop();
+  armed.fn();
+  await flush();
+  assert.equal(swAttempts, 2, "the armed recovery retry fires its own refresh");
   offlineCard.destroy();
+  assert.equal(offlineEnv.timeouts.length, 0, "destroy clears any pending recovery retry");
 });
 
 test("space weather card requires its full element set and skips hidden-tab ticks", async () => {

@@ -30,6 +30,7 @@ export const REQUIRED_ASSETS = [
   "/lib/vendor/astronomy-engine.js",
   "/lib/vendor/satellite.js",
   "/lib/location.js",
+  "/lib/network.js",
   "/lib/astro.js",
   "/lib/events.js",
   "/lib/skyview.js",

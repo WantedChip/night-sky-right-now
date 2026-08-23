@@ -1,4 +1,5 @@
 import { loadStoredLocation } from "./location.js";
+import { composeRetryCountdownBadge, fetchWithRetry } from "./network.js";
 
 export const OPEN_METEO_FORECAST_ENDPOINT =
   "https://api.open-meteo.com/v1/forecast";
@@ -13,7 +14,8 @@ export const SKY_CLARITY_HOURLY_VARIABLES = [
 export const FORECAST_DAYS = 2;
 export const SKY_CLARITY_TTL_MS = 3600000;
 export const SKY_CLARITY_STORAGE_KEY = "nightsky_weather_data";
-export const SKY_CLARITY_FETCH_TIMEOUT_MS = 15000;
+export const SKY_CLARITY_FETCH_TIMEOUT_MS = 8000;
+export const SKY_CLARITY_RETRY_MS = 30000;
 export const SKY_CLARITY_POLL_MS = 60000;
 export const SKY_CLARITY_RECORD_VERSION = 1;
 export const COORDINATE_MATCH_TOLERANCE_DEG = 0.01;
@@ -325,23 +327,15 @@ function safeLocalStorage() {
   }
 }
 
-function createFetchJson(fetchImpl) {
+function createFetchJson(fetchImpl, retryOptions = null) {
   if (typeof fetchImpl !== "function") return null;
   return async function fetchJson(url) {
-    const controller = new AbortController();
-    const timer = setTimeout(
-      () => controller.abort(new Error("Open-Meteo forecast request timed out")),
-      SKY_CLARITY_FETCH_TIMEOUT_MS
-    );
-    try {
-      const response = await fetchImpl(url, { signal: controller.signal });
-      if (!response.ok) {
-        throw new Error(`Open-Meteo forecast request failed with status ${response.status}`);
-      }
-      return await response.json();
-    } finally {
-      clearTimeout(timer);
-    }
+    const response = await fetchWithRetry(fetchImpl, url, {
+      timeoutMs: SKY_CLARITY_FETCH_TIMEOUT_MS,
+      label: "Open-Meteo forecast",
+      ...(retryOptions && typeof retryOptions === "object" ? retryOptions : {})
+    });
+    return await response.json();
   };
 }
 
@@ -441,9 +435,10 @@ export function createSkyClarityFeed({
   storage = safeLocalStorage(),
   now = () => Date.now(),
   ttlMs = SKY_CLARITY_TTL_MS,
-  endpoint = OPEN_METEO_FORECAST_ENDPOINT
+  endpoint = OPEN_METEO_FORECAST_ENDPOINT,
+  retry = null
 } = {}) {
-  const fetchJson = createFetchJson(fetchImpl);
+  const fetchJson = createFetchJson(fetchImpl, retry);
   let memory = null;
   let inflight = null;
 
@@ -543,7 +538,8 @@ export function createSkyClarityCard({
   doc,
   feed,
   getTime = () => new Date(),
-  pollMs = SKY_CLARITY_POLL_MS
+  pollMs = SKY_CLARITY_POLL_MS,
+  retryAfterFailureMs = SKY_CLARITY_RETRY_MS
 } = {}) {
   if (!doc || !feed) return null;
   const win = doc.defaultView;
@@ -576,6 +572,23 @@ export function createSkyClarityCard({
   }
 
   const state = { observer: null, snapshot: null };
+
+  let retryTimerId = null;
+
+  function clearRetryTimer() {
+    if (retryTimerId !== null) {
+      win.clearTimeout(retryTimerId);
+      retryTimerId = null;
+    }
+  }
+
+  function armRetry() {
+    if (retryTimerId !== null) return;
+    retryTimerId = win.setTimeout(() => {
+      retryTimerId = null;
+      tick();
+    }, retryAfterFailureMs);
+  }
 
   function setLayer(fillEl, valueEl, percent) {
     const clamped = Number.isFinite(percent)
@@ -620,8 +633,8 @@ export function createSkyClarityCard({
 
   function renderUnavailable() {
     els.badge.hidden = false;
-    els.badge.className = "hud-tag pass-badge is-offline";
-    els.badge.textContent = "[ OFFLINE ]";
+    els.badge.className = "hud-tag pass-badge is-degraded";
+    els.badge.textContent = composeRetryCountdownBadge("CLOUD FORECAST", retryAfterFailureMs);
     els.plain.textContent = OFFLINE_PLAIN;
     els.cloud.textContent = "\u2014";
     els.cloud.removeAttribute("title");
@@ -645,6 +658,7 @@ export function createSkyClarityCard({
   }
 
   function refresh() {
+    clearRetryTimer();
     if (!state.observer) return;
     feed
       .getWeather(state.observer.lat, state.observer.lon)
@@ -652,7 +666,10 @@ export function createSkyClarityCard({
         state.snapshot = snapshot;
         renderView();
       })
-      .catch(() => renderUnavailable());
+      .catch(() => {
+        renderUnavailable();
+        armRetry();
+      });
   }
 
   function applyLocation(record) {
@@ -697,6 +714,7 @@ export function createSkyClarityCard({
     applyLocation,
     applyTimeChange,
     destroy() {
+      clearRetryTimer();
       win.clearInterval(intervalId);
       win.removeEventListener("locationchange", onLocationChange);
     },

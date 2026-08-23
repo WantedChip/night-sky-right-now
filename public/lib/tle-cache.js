@@ -1,7 +1,9 @@
+import { fetchWithRetry } from "./network.js";
+
 const KEY_PREFIX = "nightsky_tle_";
 export const TLE_TTL_MS = 6 * 60 * 60 * 1000;
 export const CELESTRAK_TLE_ENDPOINT = "https://celestrak.org/NORAD/elements/gp.php";
-const FETCH_TIMEOUT_MS = 15000;
+export const TLE_FETCH_TIMEOUT_MS = 8000;
 const TLE_LINE_LENGTH = 69;
 const TLE_SOURCES = ["celestrak", "seed"];
 
@@ -193,7 +195,8 @@ export function createTleCache({
   now = () => Date.now(),
   seedCatalog = null,
   endpoint = CELESTRAK_TLE_ENDPOINT,
-  ttlMs = TLE_TTL_MS
+  ttlMs = TLE_TTL_MS,
+  retry = null
 } = {}) {
   const doFetch =
     typeof fetchImpl === "function"
@@ -244,26 +247,18 @@ export function createTleCache({
   async function fetchLive(id, signal) {
     if (!doFetch) throw new Error("fetch unavailable");
     const url = `${endpoint}?CATNR=${encodeURIComponent(String(id))}&FORMAT=TLE`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(new Error("CelesTrak request timed out")), FETCH_TIMEOUT_MS);
-    const abortForward = () => controller.abort(signal.reason);
-    if (signal) {
-      if (signal.aborted) controller.abort(signal.reason);
-      else signal.addEventListener("abort", abortForward, { once: true });
+    const response = await fetchWithRetry(doFetch, url, {
+      timeoutMs: TLE_FETCH_TIMEOUT_MS,
+      label: "CelesTrak",
+      signal,
+      ...(retry && typeof retry === "object" ? retry : {})
+    });
+    const text = await response.text();
+    const parsed = parseTleText(text);
+    if (!parsed || !validateTleLines(id, parsed.line1, parsed.line2)) {
+      throw new Error(`CelesTrak returned unusable TLE data for NORAD ${id}`);
     }
-    try {
-      const response = await doFetch(url, { signal: controller.signal });
-      if (!response.ok) throw new Error(`CelesTrak request failed with status ${response.status}`);
-      const text = await response.text();
-      const parsed = parseTleText(text);
-      if (!parsed || !validateTleLines(id, parsed.line1, parsed.line2)) {
-        throw new Error(`CelesTrak returned unusable TLE data for NORAD ${id}`);
-      }
-      return parsed;
-    } finally {
-      clearTimeout(timer);
-      if (signal) signal.removeEventListener("abort", abortForward);
-    }
+    return parsed;
   }
 
   async function getTle(satId, { signal } = {}) {

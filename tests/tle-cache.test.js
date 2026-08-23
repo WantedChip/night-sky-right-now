@@ -219,9 +219,9 @@ test('network failure falls back to expired cache lines flagged stale, preservin
   const fetchImpl = createFetchSpy(async () => {
     throw new Error('ECONNREFUSED');
   });
-  const cache = createTleCache({ storage, fetchImpl, now: () => NOW });
+  const cache = createTleCache({ storage, fetchImpl, now: () => NOW, retry: { sleep: async () => {} } });
   const tle = await cache.getTle(25544);
-  assert.equal(fetchImpl.calls.length, 1);
+  assert.equal(fetchImpl.calls.length, 3, 'CelesTrak outages must exhaust the resilience engine before fallback');
   assert.equal(tle.stale, true, 'failed refresh must flag data as stale/cached');
   assert.equal(tle.fresh, false);
   assert.equal(tle.line1, ISS_LINE1);
@@ -246,7 +246,9 @@ test('offline fresh install serves seeds and goes quiet across reloads', async (
   const fetchImpl = createFetchSpy(async () => {
     throw new TypeError('fetch failed');
   });
-  const firstSession = createTleCache({ storage, fetchImpl, now: () => NOW, seedCatalog });
+  const firstSession = createTleCache({
+    storage, fetchImpl, now: () => NOW, seedCatalog, retry: { sleep: async () => {} }
+  });
   const served = await firstSession.getTle(48274);
   assert.equal(served.source, 'seed');
   assert.equal(served.stale, true);
@@ -261,7 +263,7 @@ test('offline fresh install serves seeds and goes quiet across reloads', async (
 
   const reloaded = createTleCache({ storage: createMemoryStorage(storage.dump()), fetchImpl, now: () => NOW + HOUR });
   await reloaded.getTle(48274);
-  assert.equal(fetchImpl.calls.length, 1, 'reload inside the gate window must make zero requests');
+  assert.equal(fetchImpl.calls.length, 3, 'reload inside the gate window must make zero requests');
 });
 
 test('concurrent getTle calls share a single in-flight request', async () => {
@@ -312,7 +314,9 @@ test('getTracked batches every tracked target with per-target outcomes', async (
     if (url.includes('CATNR=25544')) return okResponse(CELESTRAK_ISS_PAYLOAD);
     throw new TypeError('fetch failed');
   });
-  const cache = createTleCache({ storage, fetchImpl, now: () => NOW, seedCatalog });
+  const cache = createTleCache({
+    storage, fetchImpl, now: () => NOW, seedCatalog, retry: { sleep: async () => {} }
+  });
   const results = await cache.getTracked();
   assert.equal(results.length, 7);
   assert.equal(results[0].satId, 25544);

@@ -1417,6 +1417,53 @@ export function initOfflineBanner(doc = document, win = doc ? doc.defaultView : 
   };
 }
 
+export function initGlobalErrorBoundary(win = window, options = {}) {
+  if (!win || typeof win.addEventListener !== "function") return null;
+  const onError = typeof options.onError === "function" ? options.onError : null;
+  const stats = { errors: 0, rejections: 0, lastMessage: null };
+  function warn(message) {
+    if (typeof console !== "undefined" && console && typeof console.warn === "function") {
+      console.warn(message);
+    }
+  }
+  function describeReason(reason) {
+    if (reason instanceof Error) return reason.message || String(reason);
+    if (typeof reason === "string" && reason.trim()) return reason.trim();
+    return String(reason ?? "unknown cause");
+  }
+  function notify(kind, message) {
+    stats.lastMessage = message;
+    warn(`[ Error Boundary ] ${kind} contained \u2014 dashboard modules keep running. Cause: ${message}`);
+    if (onError) {
+      try {
+        onError({ kind, message });
+      } catch {
+      }
+    }
+  }
+  const handleError = (event) => {
+    stats.errors += 1;
+    notify("runtime error", describeReason(event?.error ?? event?.message));
+  };
+  const handleRejection = (event) => {
+    stats.rejections += 1;
+    notify("unhandled rejection", describeReason(event?.reason));
+  };
+  win.addEventListener("error", handleError);
+  win.addEventListener("unhandledrejection", handleRejection);
+  return {
+    stats: () => ({ ...stats }),
+    dispose() {
+      win.removeEventListener("error", handleError);
+      win.removeEventListener("unhandledrejection", handleRejection);
+    }
+  };
+}
+
+export function isNetworkOffline(win = window) {
+  return Boolean(win && win.navigator && win.navigator.onLine === false);
+}
+
 export function initApp(doc = document) {
   const win = doc.defaultView;
   if (!win) return null;
@@ -1452,7 +1499,8 @@ export function initApp(doc = document) {
       doc,
       weatherFeed: skyClarityBundle.feed,
       auroraFeed: spaceWeatherBundle ? spaceWeatherBundle.feed : null,
-      getTime
+      getTime,
+      isOffline: () => isNetworkOffline(win)
     });
   }
   const emitSelectedPass = (pass) => {
@@ -1524,8 +1572,9 @@ export function initApp(doc = document) {
 
   const offlineBanner = initOfflineBanner(doc, win);
   const serviceWorker = registerServiceWorker(win);
+  const errorBoundary = initGlobalErrorBoundary(win);
 
-  return { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet, spaceWeather, skyClarity, stargazeScore, orientation, offlineBanner, serviceWorker };
+  return { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet, spaceWeather, skyClarity, stargazeScore, orientation, offlineBanner, serviceWorker, errorBoundary };
 }
 
 if (

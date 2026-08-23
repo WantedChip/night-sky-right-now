@@ -1543,6 +1543,12 @@ main > .empty-note {
   background-color: var(--color-surface-active);
 }
 
+.pass-badge.is-degraded {
+  color: var(--color-celestial-amber);
+  border-color: color-mix(in srgb, var(--color-celestial-amber) 45%, var(--color-border-subtle));
+  background-color: color-mix(in srgb, var(--color-celestial-amber) 12%, var(--color-surface-active));
+}
+
 .pass-badge.is-quiet,
 .pass-badge.is-unsettled {
   color: var(--color-aurora-green);
@@ -1759,19 +1765,29 @@ main > .empty-note {
 
 .offline-banner {
   position: fixed;
-  inset: 0 0 auto 0;
+  top: calc(var(--space-2) + env(safe-area-inset-top, 0px));
+  left: 50%;
+  translate: -50% 0;
   z-index: 80;
-  padding: var(--space-2) var(--space-4) calc(var(--space-2) + env(safe-area-inset-top, 0px));
-  background-color: var(--color-bg-void);
-  border-bottom: var(--hairline) solid var(--color-celestial-gold);
-  color: var(--color-celestial-gold);
+  display: inline-flex;
+  align-items: center;
+  max-width: calc(100vw - 2 * var(--space-4));
+  padding: var(--space-2) var(--space-4);
+  background-color: color-mix(in srgb, var(--color-celestial-amber) 14%, var(--color-bg-void));
+  border: var(--hairline) solid var(--color-celestial-amber);
+  border-radius: var(--radius-full);
+  color: var(--color-celestial-amber);
   font-family: var(--font-telemetry);
   font-size: 0.8125rem;
   font-weight: 500;
   letter-spacing: 0.02em;
   line-height: 1.45;
   text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   pointer-events: none;
+  box-shadow: 0 8px 24px rgb(3 5 9 / 0.55);
 }
 
 .offline-banner[hidden] {

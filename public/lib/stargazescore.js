@@ -18,6 +18,8 @@ export const NAUTICAL_DARK_SUN_ALT_DEG = -12;
 export const CIVIL_DARK_SUN_ALT_DEG = -6;
 export const OUTLOOK_PROBE_MAX = 31;
 export const STARGAZE_POLL_MS = 60000;
+export const OFFLINE_MODE_LABEL =
+  "Offline Mode: Weather data unavailable \u2014 calculated purely from astronomical darkness";
 
 const MINUTE_MS = 60000;
 const DAY_MS = 86400000;
@@ -227,7 +229,8 @@ export function composeScorePlain({
   moonAltitudeDeg = null,
   moonPhaseName = null,
   cloudPercent = null,
-  darknessUntilLabel = null
+  darknessUntilLabel = null,
+  offlineMode = false
 } = {}) {
   const parts = [];
   if (Number.isFinite(illuminationFraction) && Number.isFinite(moonAltitudeDeg)) {
@@ -239,11 +242,13 @@ export function composeScorePlain({
     const position = moonAltitudeDeg > 0 ? "above the horizon" : "below the horizon";
     parts.push(`Moon is ${percent}% ${descriptor} ${position}`);
   }
-  parts.push(
-    Number.isFinite(cloudPercent)
-      ? `skies ${Math.round(cloudPercent)}% clouds`
-      : "cloud outlook unavailable"
-  );
+  if (Number.isFinite(cloudPercent)) {
+    parts.push(`skies ${Math.round(cloudPercent)}% clouds`);
+  } else if (offlineMode === true) {
+    parts.push(OFFLINE_MODE_LABEL);
+  } else {
+    parts.push("cloud outlook unavailable");
+  }
   if (typeof darknessUntilLabel === "string" && darknessUntilLabel.trim()) {
     parts.push(`true darkness until ${darknessUntilLabel.trim()}`);
   }
@@ -288,7 +293,8 @@ export function createStargazeScoreCard({
   weatherFeed,
   auroraFeed = null,
   getTime = () => new Date(),
-  pollMs = STARGAZE_POLL_MS
+  pollMs = STARGAZE_POLL_MS,
+  isOffline = () => false
 } = {}) {
   if (!doc || !weatherFeed) return null;
   const win = doc.defaultView;
@@ -416,7 +422,8 @@ export function createStargazeScoreCard({
       moonAltitudeDeg,
       moonPhaseName,
       cloudPercent,
-      darknessUntilLabel: darknessLabelFor(nowMs, observer)
+      darknessUntilLabel: darknessLabelFor(nowMs, observer),
+      offlineMode: !Number.isFinite(cloudPercent) && isOffline() === true
     });
     els.strip.textContent = composeScoreStrip({
       score: result ? result.score : null,

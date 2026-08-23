@@ -1,4 +1,5 @@
 import { loadStoredLocation } from "./location.js";
+import { composeRetryCountdownBadge, fetchWithRetry } from "./network.js";
 
 export const KP_ENDPOINT =
   "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json";
@@ -6,7 +7,8 @@ export const OVATION_ENDPOINT =
   "https://services.swpc.noaa.gov/json/ovation_aurora_latest.json";
 export const AURORA_TTL_MS = 15 * 60 * 1000;
 export const AURORA_STORAGE_KEY = "nightsky_aurora_data";
-export const AURORA_FETCH_TIMEOUT_MS = 15000;
+export const AURORA_FETCH_TIMEOUT_MS = 8000;
+export const AURORA_RETRY_MS = 30000;
 export const AURORA_POLL_MS = 60000;
 export const AURORA_RECORD_VERSION = 1;
 export const ODDS_WINDOW_LAT_DEG = 3;
@@ -181,23 +183,15 @@ function safeLocalStorage() {
   }
 }
 
-function createFetchJson(fetchImpl) {
+function createFetchJson(fetchImpl, retryOptions = null) {
   if (typeof fetchImpl !== "function") return null;
   return async function fetchJson(url) {
-    const controller = new AbortController();
-    const timer = setTimeout(
-      () => controller.abort(new Error("NOAA SWPC request timed out")),
-      AURORA_FETCH_TIMEOUT_MS
-    );
-    try {
-      const response = await fetchImpl(url, { signal: controller.signal });
-      if (!response.ok) {
-        throw new Error(`NOAA SWPC request failed with status ${response.status}`);
-      }
-      return await response.json();
-    } finally {
-      clearTimeout(timer);
-    }
+    const response = await fetchWithRetry(fetchImpl, url, {
+      timeoutMs: AURORA_FETCH_TIMEOUT_MS,
+      label: "NOAA SWPC",
+      ...(retryOptions && typeof retryOptions === "object" ? retryOptions : {})
+    });
+    return await response.json();
   };
 }
 
@@ -271,9 +265,10 @@ export function createAuroraFeed({
   fetchImpl,
   storage = safeLocalStorage(),
   now = () => Date.now(),
-  ttlMs = AURORA_TTL_MS
+  ttlMs = AURORA_TTL_MS,
+  retry = null
 } = {}) {
-  const fetchJson = createFetchJson(fetchImpl);
+  const fetchJson = createFetchJson(fetchImpl, retry);
   let memory = null;
   let inflight = null;
 
@@ -369,7 +364,8 @@ export function createSpaceWeatherCard({
   doc,
   feed,
   pollMs = AURORA_POLL_MS,
-  getTime = () => new Date()
+  getTime = () => new Date(),
+  retryAfterFailureMs = AURORA_RETRY_MS
 } = {}) {
   if (!doc || !feed) return null;
   const win = doc.defaultView;
@@ -391,6 +387,23 @@ export function createSpaceWeatherCard({
   }
 
   const state = { observer: null, data: null };
+
+  let retryTimerId = null;
+
+  function clearRetryTimer() {
+    if (retryTimerId !== null) {
+      win.clearTimeout(retryTimerId);
+      retryTimerId = null;
+    }
+  }
+
+  function armRetry() {
+    if (retryTimerId !== null) return;
+    retryTimerId = win.setTimeout(() => {
+      retryTimerId = null;
+      tick();
+    }, retryAfterFailureMs);
+  }
 
   function currentOdds(data) {
     if (!state.observer || !data.coordinates) return null;
@@ -439,8 +452,8 @@ export function createSpaceWeatherCard({
   function renderUnavailable() {
     els.hero.textContent = formatKpHero(null);
     els.badge.hidden = false;
-    els.badge.className = "hud-tag pass-badge is-offline";
-    els.badge.textContent = "[ OFFLINE ]";
+    els.badge.className = "hud-tag pass-badge is-degraded";
+    els.badge.textContent = composeRetryCountdownBadge("SPACE WEATHER", retryAfterFailureMs);
     els.plain.textContent = "Space weather link unavailable \u2014 retrying shortly.";
     els.odds.textContent = "\u2014";
     els.updated.textContent = "\u2014";
@@ -454,13 +467,17 @@ export function createSpaceWeatherCard({
   }
 
   function refresh() {
+    clearRetryTimer();
     feed
       .getSpaceWeather()
       .then((data) => {
         state.data = data;
         render(data);
       })
-      .catch(() => renderUnavailable());
+      .catch(() => {
+        renderUnavailable();
+        armRetry();
+      });
   }
 
   function applyLocation(record) {
@@ -496,6 +513,7 @@ export function createSpaceWeatherCard({
     refresh,
     applyLocation,
     destroy() {
+      clearRetryTimer();
       win.clearInterval(intervalId);
       win.removeEventListener("locationchange", onLocationChange);
     },

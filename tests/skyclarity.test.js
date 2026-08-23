@@ -8,6 +8,7 @@ import {
   SKY_CLARITY_TTL_MS,
   SKY_CLARITY_STORAGE_KEY,
   SKY_CLARITY_FETCH_TIMEOUT_MS,
+  SKY_CLARITY_RETRY_MS,
   SKY_CLARITY_POLL_MS,
   SKY_CLARITY_RECORD_VERSION,
   COORDINATE_MATCH_TOLERANCE_DEG,
@@ -99,8 +100,10 @@ const CARD_IDS = [
 
 function createCardEnvironment({ omit = null } = {}) {
   const intervals = [];
+  const timeouts = [];
   let nextId = 1;
   const clearedIds = [];
+  const clearedTimeoutIds = [];
   const winListeners = new Map();
   const win = {
     setInterval(fn, ms) {
@@ -112,6 +115,16 @@ function createCardEnvironment({ omit = null } = {}) {
       clearedIds.push(id);
       const index = intervals.findIndex((entry) => entry.id === id);
       if (index >= 0) intervals.splice(index, 1);
+    },
+    setTimeout(fn, ms) {
+      const id = nextId++;
+      timeouts.push({ id, fn, ms });
+      return id;
+    },
+    clearTimeout(id) {
+      clearedTimeoutIds.push(id);
+      const index = timeouts.findIndex((entry) => entry.id === id);
+      if (index >= 0) timeouts.splice(index, 1);
     },
     addEventListener(type, fn) {
       if (!winListeners.has(type)) winListeners.set(type, []);
@@ -142,7 +155,7 @@ function createCardEnvironment({ omit = null } = {}) {
     getElementById: (id) => (elements.has(id) ? elements.get(id) : null)
   };
   const els = Object.fromEntries([...elements.entries()]);
-  return { win, doc, els, intervals, clearedIds, winListeners };
+  return { win, doc, els, intervals, timeouts, clearedIds, clearedTimeoutIds, winListeners };
 }
 
 function createStorageStub(initial = {}) {
@@ -205,7 +218,8 @@ test("sky clarity module pins Open-Meteo endpoint and cache constants", () => {
   assert.equal(FORECAST_DAYS, 2);
   assert.equal(SKY_CLARITY_TTL_MS, 3600000, "cache TTL must be exactly one hour");
   assert.equal(SKY_CLARITY_STORAGE_KEY, "nightsky_weather_data");
-  assert.equal(SKY_CLARITY_FETCH_TIMEOUT_MS, 15000);
+  assert.equal(SKY_CLARITY_FETCH_TIMEOUT_MS, 8000, "per-attempt timeout must be the phase-pinned 8 seconds");
+  assert.equal(SKY_CLARITY_RETRY_MS, 30000, "degraded cards advertise their next automatic retry");
   assert.ok(SKY_CLARITY_POLL_MS > 0 && SKY_CLARITY_POLL_MS <= MINUTE_MS);
   assert.equal(SKY_CLARITY_RECORD_VERSION, 1);
   assert.equal(COORDINATE_MATCH_TOLERANCE_DEG, 0.01);
@@ -537,7 +551,8 @@ test("sky clarity feed degrades to stale data and rejects only when nothing usab
   const emptyFeed = createSkyClarityFeed({
     fetchImpl: createFetchStub({}, { failures: [0] }),
     storage,
-    now: () => clockMs
+    now: () => clockMs,
+    retry: { sleep: async () => {} }
   });
   await assert.rejects(() => emptyFeed.getWeather(LAT, LON));
 
@@ -552,7 +567,8 @@ test("sky clarity feed degrades to stale data and rejects only when nothing usab
   const staleFeed = createSkyClarityFeed({
     fetchImpl: createFetchStub({}, { failures: [0] }),
     storage,
-    now: () => clockMs
+    now: () => clockMs,
+    retry: { sleep: async () => {} }
   });
   const stale = await staleFeed.getWeather(LAT, LON);
   assert.equal(stale.source, "stale");
@@ -770,8 +786,13 @@ test("sky clarity card degrades offline without breaking the rest of the dashboa
   await flush();
 
   assert.equal(attempts, 1);
-  assert.equal(env.els["clarity-badge"].textContent, "[ OFFLINE ]");
-  assert.match(env.els["clarity-badge"].className, /is-offline/);
+  assert.equal(
+    env.els["clarity-badge"].textContent,
+    "[ CLOUD FORECAST OFFLINE \u2014 RETRYING IN 30S ]",
+    "failure must surface the phase's degraded recovery badge"
+  );
+  assert.match(env.els["clarity-badge"].className, /is-degraded/);
+  assert.equal(env.els["clarity-badge"].className.includes("is-offline"), false);
   assert.equal(
     env.els["clarity-plain"].textContent,
     "Weather forecast offline \u2014 showing pure astronomical sky"
@@ -784,6 +805,8 @@ test("sky clarity card degrades offline without breaking the rest of the dashboa
     env.els["clarity-strip"].textContent,
     "CLOUDS \u2014% \u00B7 HUMIDITY \u2014% \u00B7 LOW \u2014% \u00B7 MID \u2014% \u00B7 HIGH \u2014% \u00B7 VIS \u2014KM"
   );
+  assert.equal(env.timeouts.length, 1, "a fast automatic retry must be armed after failure");
+  assert.equal(env.timeouts[0].ms, SKY_CLARITY_RETRY_MS);
 
   env.doc.hidden = true;
   env.intervals[0].fn();
@@ -792,6 +815,41 @@ test("sky clarity card degrades offline without breaking the rest of the dashboa
   env.intervals[0].fn();
   await flush();
   assert.equal(attempts, 2, "visible tabs resume polling");
+
+  const armed = env.timeouts.pop();
+  armed.fn();
+  await flush();
+  assert.equal(attempts, 3, "the armed recovery retry fires its own refresh");
+  controller.destroy();
+  assert.equal(env.timeouts.length, 0, "destroy clears any pending recovery retry");
+});
+
+test("sky clarity card recovers automatically when the feed heals", async () => {
+  const env = createCardEnvironment();
+  let healthy = false;
+  const feed = {
+    getWeather: async () => {
+      if (!healthy) throw new Error("still down");
+      return snapshotFromPayload();
+    }
+  };
+  const controller = createSkyClarityCard({
+    doc: env.doc,
+    feed,
+    getTime: () => new Date(T1_MS),
+    pollMs: 60000
+  });
+  env.win.fire("locationchange", { lat: LAT, lon: LON });
+  await flush();
+  assert.match(env.els["clarity-badge"].className, /is-degraded/);
+
+  healthy = true;
+  const armed = env.timeouts.pop();
+  armed.fn();
+  await flush();
+
+  assert.equal(env.els["clarity-badge"].textContent, "[ PRISTINE ]");
+  assert.equal(env.timeouts.length, 0, "recovery disarms the retry cycle");
   controller.destroy();
 });
 
