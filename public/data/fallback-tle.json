@@ -1,0 +1,53 @@
+{
+  "generated": "2026-08-23",
+  "source": "CelesTrak gp.php (CATNR per target), harvested 2026-08-23",
+  "conventions": [
+    "Seed element sets for zero-network first load; superseded by live CelesTrak fetches once online.",
+    "Starlink entries are an operational sample spanning active shells (53deg, 70deg, 43deg inclinations); visual brightness varies per pass with sun-angle and attitude.",
+    "Epochs are 2026-08-22/23; SGP4 accuracy degrades slowly over days, so seeds remain usable until the first successful refresh."
+  ],
+  "targets": [
+    {
+      "satId": 25544,
+      "name": "ISS (ZARYA)",
+      "line1": "1 25544U 98067A   26234.50053383  .00009133  00000+0  17025-3 0  9997",
+      "line2": "2 25544  51.6331 331.8814 0007668  72.6488 287.5339 15.49570248582031"
+    },
+    {
+      "satId": 48274,
+      "name": "CSS (TIANHE)",
+      "line1": "1 48274U 21035A   26234.46683157  .00014340  00000+0  18184-3 0  9999",
+      "line2": "2 48274  41.4688 279.6646 0001556 255.0784 104.9883 15.59157790303510"
+    },
+    {
+      "satId": 48582,
+      "name": "STARLINK-2236",
+      "line1": "1 48582U 21041AF  26234.66668981  .00242954  00000+0  18962-2 0  9995",
+      "line2": "2 48582  53.0512  41.2794 0003335 326.9144 258.5731 15.70404275  5949"
+    },
+    {
+      "satId": 49139,
+      "name": "STARLINK-3057",
+      "line1": "1 49139U 21082K   26234.66668981  .00123424  00000+0  30009-2 0  9995",
+      "line2": "2 49139  69.9995 188.1601 0002677 273.3158  47.7581 15.40374419  5860"
+    },
+    {
+      "satId": 51986,
+      "name": "STARLINK-3645",
+      "line1": "1 51986U 22025AG  26234.66843514  .00001978  00000+0  67577-4 0  9994",
+      "line2": "2 51986  53.1603  10.4184 0000784  76.7583 283.3507 15.35403654246165"
+    },
+    {
+      "satId": 52579,
+      "name": "STARLINK-3893",
+      "line1": "1 52579U 22051AV  26234.66668981  .00481925  10049-3  14713-2 0  9999",
+      "line2": "2 52579  53.2168  80.1892 0001527  70.9780 214.7362 15.91434601  5980"
+    },
+    {
+      "satId": 57156,
+      "name": "STARLINK-6137",
+      "line1": "1 57156U 23090BH  26234.82995713  .01502167  89739-5  57189-3 0  9995",
+      "line2": "2 57156  42.9970  19.3246 0008168 310.4310  49.5864 16.23159775176249"
+    }
+  ]
+}
