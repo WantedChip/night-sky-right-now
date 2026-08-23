@@ -6,6 +6,7 @@ import {
   getMoonTransit,
   getNextMoonPhases
 } from "./lib/astro.js";
+import { createSkyView } from "./lib/skyview.js";
 import { loadStoredLocation } from "./lib/location.js";
 
 const REFRESH_INTERVAL_MS = 30000;
@@ -361,6 +362,47 @@ export function initDashboard(doc = document) {
   return createDashboard(doc);
 }
 
+function createSkyViewController(doc) {
+  const win = doc.defaultView;
+  const canvas = doc.getElementById("sky-canvas");
+  if (!win || !canvas) return null;
+  const skyview = createSkyView(canvas);
+
+  function resolveObserver(record) {
+    if (!record || typeof record !== "object" ||
+        !Number.isFinite(record.lat) || !Number.isFinite(record.lon)) {
+      skyview.setObserver(null);
+      return;
+    }
+    try {
+      skyview.setObserver(
+        getObserver(
+          record.lat,
+          record.lon,
+          Number.isFinite(record.elevation) ? record.elevation : 0
+        )
+      );
+    } catch {
+      skyview.setObserver(null);
+    }
+  }
+
+  win.addEventListener("locationchange", (event) => resolveObserver(event.detail));
+  win.setInterval(() => skyview.setTime(new Date()), REFRESH_INTERVAL_MS);
+  resolveObserver(loadStoredLocation());
+  skyview.setTime(new Date());
+  canvas.skyViewController = skyview;
+  return skyview;
+}
+
+export function initSkyView(doc = document) {
+  return createSkyViewController(doc);
+}
+
 if (typeof document !== "undefined" && document.getElementById("card-sun-twilight")) {
   initDashboard(document);
+}
+
+if (typeof document !== "undefined" && document.getElementById("sky-canvas")) {
+  initSkyView(document);
 }
