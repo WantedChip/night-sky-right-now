@@ -8,11 +8,15 @@
  * Deployment is executed manually by the human owner only (`npm run deploy`).
  */
 {
+  "$schema": "node_modules/wrangler/config-schema.json",
   "name": "night-sky",
   "compatibility_date": "2026-08-23",
   "assets": {
     "directory": "./public",
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "single-page-application"
+  },
+  "observability": {
+    "enabled": false
   }
 }

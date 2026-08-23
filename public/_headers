@@ -1,0 +1,28 @@
+# Global Security & Privacy Headers
+/*
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: geolocation=(self), accelerometer=(), gyroscope=(self), magnetometer=(self)
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' https://api.open-meteo.com https://geocoding-api.open-meteo.com https://services.swpc.noaa.gov https://celestrak.org https://api.wheretheiss.at http://api.open-notify.org; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none';
+
+# Static Assets & Font Cache (Immutable 1-Year Cache)
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/data/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+/lib/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Service Worker & Manifest (Never Cache Aggressively)
+/sw.js
+  Cache-Control: no-cache, no-store, must-revalidate
+
+/manifest.json
+  Cache-Control: public, max-age=86400
+
+# HTML Documents (Must revalidate for instant updates)
+/*.html
+  Cache-Control: public, max-age=0, must-revalidate

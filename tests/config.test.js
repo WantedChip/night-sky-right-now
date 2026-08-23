@@ -36,7 +36,9 @@ test('wrangler.jsonc is valid and conforms to Workers Static Assets schema', asy
   assert.equal(config.name, 'night-sky');
   assert.equal(config.compatibility_date, '2026-08-23');
   assert.equal(config.assets.directory, './public');
+  assert.equal(config.assets.html_handling, 'auto-trailing-slash');
   assert.equal(config.assets.not_found_handling, 'single-page-application');
+  assert.equal(config.observability?.enabled, false);
 });
 
 test('required directory hierarchy exists', async () => {
