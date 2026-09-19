@@ -77,6 +77,8 @@ test('tle-cache module imports natively and pins the documented constants', asyn
   const ids = mod.TRACKED_TARGETS.map((t) => t.satId);
   assert.ok(ids.includes(25544), 'ISS must be tracked');
   assert.ok(ids.includes(48274), 'Tiangong/CSS must be tracked');
+  assert.ok(ids.includes(56127), 'STARLINK-5811 (NORAD 56127) must be tracked');
+  assert.ok(!ids.includes(57156), 'decayed satellite 57156 must no longer be tracked');
   assert.ok(
     ids.filter((id) => id !== 25544 && id !== 48274 && String(id).startsWith('4') || String(id).startsWith('5')).length >= 3,
     'several Starlink targets must be tracked'

@@ -560,3 +560,142 @@ describe('pass track validation', () => {
       ]), TypeError);
   });
 });
+
+describe('standby planisphere and constellation layer guard', () => {
+  function createTestCanvas() {
+    let textsDrawn = [];
+    const docListeners = new Map();
+    const doc = {
+      hidden: false,
+      fonts: { ready: Promise.resolve() },
+      addEventListener: (t, fn) => {
+        if (!docListeners.has(t)) docListeners.set(t, new Set());
+        docListeners.get(t).add(fn);
+      },
+      removeEventListener: (t, fn) => {
+        docListeners.get(t)?.delete(fn);
+      }
+    };
+
+    const win = {
+      requestAnimationFrame: (cb) => {
+        setTimeout(cb, 0);
+        return 1;
+      },
+      cancelAnimationFrame: () => {},
+      getComputedStyle: () => ({ getPropertyValue: () => '#ffffff' }),
+      performance: { now: () => Date.now() },
+      devicePixelRatio: 1,
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+    doc.defaultView = win;
+
+    const ctx = {
+      setTransform: () => {},
+      clearRect: () => {},
+      beginPath: () => {},
+      arc: () => {},
+      fill: () => {},
+      stroke: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      fillText: (text) => {
+        textsDrawn.push(text);
+      },
+      strokeText: () => {},
+      save: () => {},
+      restore: () => {},
+      clip: () => {},
+      createRadialGradient: () => ({ addColorStop: () => {} })
+    };
+
+    const canvas = {
+      ownerDocument: doc,
+      parentElement: { clientWidth: 400, clientHeight: 400 },
+      clientWidth: 400,
+      clientHeight: 400,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 400 }),
+      getContext: () => ctx,
+      classList: { add: () => {}, remove: () => {}, toggle: () => {} },
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+
+    return { canvas, getTexts: () => [...textsDrawn], clearTexts: () => { textsDrawn = []; } };
+  }
+
+  it('drawConstellationLayer does not render text when observer is null', async () => {
+    const originalFetch = globalThis.fetch;
+    const constellationsRaw = JSON.parse(
+      fs.readFileSync(path.join(ROOT, 'public/data/constellations.json'), 'utf8')
+    );
+    const constellationNames = Object.values(constellationsRaw).map((c) =>
+      String(c.name || '').trim().toUpperCase()
+    );
+
+    globalThis.fetch = async (url) => {
+      const urlStr = String(url);
+      if (urlStr.includes('stars.json')) {
+        const data = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/data/stars.json'), 'utf8'));
+        return { ok: true, status: 200, json: async () => data };
+      }
+      if (urlStr.includes('constellations.json')) {
+        return { ok: true, status: 200, json: async () => constellationsRaw };
+      }
+      return typeof originalFetch === 'function' ? originalFetch(url) : { ok: false, status: 404 };
+    };
+
+    try {
+      const { canvas, getTexts, clearTexts } = createTestCanvas();
+      const sky = createSkyView(canvas);
+
+      await new Promise((resolve) => setTimeout(resolve, 80));
+
+      const standbyTexts = getTexts();
+
+      assert.ok(standbyTexts.includes('[ AWAITING OBSERVER ]'), 'must show [ AWAITING OBSERVER ] prompt');
+      assert.ok(
+        standbyTexts.includes("Set your location to plot tonight's sky."),
+        'must show location subtitle prompt'
+      );
+      assert.ok(standbyTexts.includes('N'), 'cardinal N must be rendered');
+      assert.ok(standbyTexts.includes('S'), 'cardinal S must be rendered');
+
+      for (const name of constellationNames) {
+        assert.equal(
+          standbyTexts.includes(name),
+          false,
+          `constellation "${name}" must not be rendered when observer is null`
+        );
+      }
+
+      clearTexts();
+      sky.setObserver(new Observer(48.1374, 11.5755, 520));
+      await new Promise((resolve) => setTimeout(resolve, 80));
+
+      const activeTexts = getTexts();
+      assert.equal(activeTexts.includes('[ AWAITING OBSERVER ]'), false, 'awaiting prompt clears when observer is set');
+      const renderedConstellations = constellationNames.filter((name) => activeTexts.includes(name));
+      assert.ok(renderedConstellations.length > 0, 'constellations should render once observer is configured');
+
+      clearTexts();
+      sky.setObserver(null);
+      await new Promise((resolve) => setTimeout(resolve, 80));
+
+      const resetTexts = getTexts();
+      assert.ok(resetTexts.includes('[ AWAITING OBSERVER ]'), 'returns to awaiting observer prompt');
+      for (const name of constellationNames) {
+        assert.equal(
+          resetTexts.includes(name),
+          false,
+          `constellation "${name}" must not be rendered after clearing observer`
+        );
+      }
+
+      sky.destroy();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});

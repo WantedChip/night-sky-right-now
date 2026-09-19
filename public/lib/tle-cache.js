@@ -14,7 +14,7 @@ export const TRACKED_TARGETS = [
   { satId: 49139, name: "STARLINK-3057" },
   { satId: 51986, name: "STARLINK-3645" },
   { satId: 52579, name: "STARLINK-3893" },
-  { satId: 57156, name: "STARLINK-6137" }
+  { satId: 56127, name: "STARLINK-5811" }
 ];
 
 function toFiniteOrNull(value) {

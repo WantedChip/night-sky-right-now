@@ -1263,6 +1263,7 @@ export function createSkyView(canvas, hooks = {}) {
   }
 
   function drawConstellationLayer(view) {
+    if (!state.observer) return;
     const links = state.constellationLinks;
     const catalog = state.catalog;
     if (!links || !catalog || !links.groups.length) return;

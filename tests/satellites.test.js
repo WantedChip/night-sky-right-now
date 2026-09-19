@@ -1007,7 +1007,7 @@ function fleetTleProvider(satId) {
 
 test('fleet constants pin the tracked spacecraft roster and brightness threshold', () => {
   assert.equal(TIANGONG_SATID, 48274);
-  assert.deepEqual(STARLINK_SATIDS, [48582, 49139, 51986, 52579, 57156]);
+  assert.deepEqual(STARLINK_SATIDS, [48582, 49139, 51986, 52579, 56127]);
   assert.equal(PASS_NAKED_EYE_MAG, 3.5);
   assert.equal(FLEET_MAX_PASSES_PER_TARGET, 12);
   assert.deepEqual(SATELLITE_FLEET.map((entry) => entry.key), ['iss', 'tiangong', 'starlink']);
