@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { initGlobalErrorBoundary, isNetworkOffline } from "../public/app.js";
+import { initGlobalErrorBoundary, isNetworkOffline, initApp } from "../public/app.js";
 import { initLocationUI } from "../public/lib/location.js";
 
 const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -208,3 +208,38 @@ test("styles.css keeps the header sticky so the location search stays reachable 
   assert.ok(headerBlock, "the app header block must exist");
   assert.match(headerBlock[0], /position:\s*sticky;/, "the location chip rides a sticky bar");
 });
+
+test("initApp default boot executes without triggering global error boundary warnings", async () => {
+  await withCapturedWarnings(async (warnings) => {
+    const win = createListenerWindow();
+    win.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+    win.setInterval = () => 1;
+    win.clearInterval = () => {};
+    win.setTimeout = () => 1;
+    win.clearTimeout = () => {};
+    win.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+    win.ResizeObserver = class { observe() {} disconnect() {} };
+    win.MutationObserver = class { observe() {} disconnect() {} };
+    win.HTMLElement = function () {};
+    win.navigator = { onLine: true };
+
+    const doc = {
+      defaultView: win,
+      hidden: false,
+      body: createElementStub(),
+      getElementById: () => null,
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+
+    const app = initApp(doc);
+    assert.ok(app);
+    assert.ok(app.errorBoundary);
+    assert.equal(app.errorBoundary.stats().errors, 0);
+    assert.equal(app.errorBoundary.stats().rejections, 0);
+    assert.equal(warnings.length, 0, "default boot must not log error boundary warnings");
+    assert.equal(typeof app.destroy, "function");
+    app.destroy();
+  });
+});
+

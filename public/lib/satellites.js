@@ -781,11 +781,12 @@ export function createIssTracker(doc, options = {}) {
   if (!win || !canvas || !beacon || Object.values(els).some((el) => !el)) return null;
   const ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
 
-  const getTle = typeof options.getTle === "function" ? options.getTle : () => Promise.resolve(null);
-  const now = typeof options.now === "function" ? options.now : () => new Date();
-  const fetchImpl = typeof options.fetchImpl === "function" ? options.fetchImpl : null;
-  const sgp4IntervalMs = options.intervalMs ?? POSITION_TICK_MS;
-  const fallbackPollMs = options.fallbackPollMs ?? FALLBACK_POLL_MS;
+  const opts = options || {};
+  const getTle = typeof opts.getTle === "function" ? opts.getTle : () => Promise.resolve(null);
+  const now = typeof opts.now === "function" ? opts.now : () => new Date();
+  const fetchImpl = typeof opts.fetchImpl === "function" ? opts.fetchImpl : null;
+  const sgp4IntervalMs = opts.intervalMs ?? POSITION_TICK_MS;
+  const fallbackPollMs = opts.fallbackPollMs ?? FALLBACK_POLL_MS;
 
   const state = {
     destroyed: false,
@@ -1074,18 +1075,19 @@ export function createIssPassPlanner(doc, options = {}) {
     button: doc?.getElementById("iss-show-pass")
   };
   if (!win || Object.values(els).some((el) => !el)) return null;
+  const opts = options || {};
   const getSatrec =
-    typeof options.getSatrec === "function" ? options.getSatrec : () => Promise.resolve(null);
-  const now = typeof options.now === "function" ? options.now : () => new Date();
-  const getTime = typeof options.getTime === "function" ? options.getTime : now;
+    typeof opts.getSatrec === "function" ? opts.getSatrec : () => Promise.resolve(null);
+  const now = typeof opts.now === "function" ? opts.now : () => new Date();
+  const getTime = typeof opts.getTime === "function" ? opts.getTime : now;
   const formatClock =
-    typeof options.formatClock === "function" ? options.formatClock : defaultPassClock;
+    typeof opts.formatClock === "function" ? opts.formatClock : defaultPassClock;
   const onTrajectoryToggle =
-    typeof options.onTrajectoryToggle === "function" ? options.onTrajectoryToggle : null;
+    typeof opts.onTrajectoryToggle === "function" ? opts.onTrajectoryToggle : null;
   const onSelectionChange =
-    typeof options.onSelectionChange === "function" ? options.onSelectionChange : null;
-  const rescanIntervalMs = Number.isFinite(options.rescanIntervalMs)
-    ? options.rescanIntervalMs
+    typeof opts.onSelectionChange === "function" ? opts.onSelectionChange : null;
+  const rescanIntervalMs = Number.isFinite(opts.rescanIntervalMs)
+    ? opts.rescanIntervalMs
     : PASS_RESCAN_INTERVAL_MS;
 
   const STANDBY_PLAIN = "Flyover predictions appear once your location is set.";
@@ -1429,18 +1431,19 @@ export function createSatelliteFleet(doc, options = {}) {
   if (chips.length < 2) return null;
 
   const ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
-  const getTle = typeof options.getTle === "function" ? options.getTle : () => Promise.resolve(null);
-  const now = typeof options.now === "function" ? options.now : () => new Date();
-  const getTime = typeof options.getTime === "function" ? options.getTime : now;
+  const opts = options || {};
+  const getTle = typeof opts.getTle === "function" ? opts.getTle : () => Promise.resolve(null);
+  const now = typeof opts.now === "function" ? opts.now : () => new Date();
+  const getTime = typeof opts.getTime === "function" ? opts.getTime : now;
   const formatClock =
-    typeof options.formatClock === "function" ? options.formatClock : defaultPassClock;
+    typeof opts.formatClock === "function" ? opts.formatClock : defaultPassClock;
   const onTrajectoryToggle =
-    typeof options.onTrajectoryToggle === "function" ? options.onTrajectoryToggle : null;
+    typeof opts.onTrajectoryToggle === "function" ? opts.onTrajectoryToggle : null;
   const onSelectionChange =
-    typeof options.onSelectionChange === "function" ? options.onSelectionChange : null;
-  const fetchImpl = typeof options.fetchImpl === "function" ? options.fetchImpl : null;
-  const rescanIntervalMs = Number.isFinite(options.rescanIntervalMs)
-    ? options.rescanIntervalMs
+    typeof opts.onSelectionChange === "function" ? opts.onSelectionChange : null;
+  const fetchImpl = typeof opts.fetchImpl === "function" ? opts.fetchImpl : null;
+  const rescanIntervalMs = Number.isFinite(opts.rescanIntervalMs)
+    ? opts.rescanIntervalMs
     : PASS_RESCAN_INTERVAL_MS;
 
   const STANDBY_PLAIN = "Flyover predictions appear once your location is set.";

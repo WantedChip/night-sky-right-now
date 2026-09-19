@@ -109,12 +109,13 @@ export function createOrientationController(doc, options = {}) {
   const toastContainer = doc.getElementById("toast-container");
   if (!win || !button || !label || !toastContainer) return null;
 
-  const streamTimeoutMs = Number.isFinite(Number(options.streamTimeoutMs))
-    ? Math.max(0, Math.round(Number(options.streamTimeoutMs)))
+  const opts = options || {};
+  const streamTimeoutMs = Number.isFinite(Number(opts.streamTimeoutMs))
+    ? Math.max(0, Math.round(Number(opts.streamTimeoutMs)))
     : STREAM_TIMEOUT_MS;
-  const toastDurationMs = resolveDuration(options.toastDurationMs, TOAST_DURATION_MS);
-  const toastLeaveMs = resolveDuration(options.toastLeaveMs, TOAST_LEAVE_MS);
-  const onReading = typeof options.onReading === "function" ? options.onReading : () => {};
+  const toastDurationMs = resolveDuration(opts.toastDurationMs, TOAST_DURATION_MS);
+  const toastLeaveMs = resolveDuration(opts.toastLeaveMs, TOAST_LEAVE_MS);
+  const onReading = typeof opts.onReading === "function" ? opts.onReading : () => {};
 
   const state = { active: false, activating: false, streamTimer: null, destroyed: false };
   const emaFilter = { heading: null, pitch: null, roll: null };

@@ -181,8 +181,10 @@ export function createTimeControl(doc, hooks = {}) {
     destroyed: false
   };
 
+  const safeHooks = hooks || {};
+
   function announce(message) {
-    if (typeof hooks.onAnnounce === "function" && message) hooks.onAnnounce(message);
+    if (typeof safeHooks.onAnnounce === "function" && message) safeHooks.onAnnounce(message);
   }
 
   function dispatch(reason) {

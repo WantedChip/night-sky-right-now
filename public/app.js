@@ -659,9 +659,10 @@ function createDashboard(doc, options = {}) {
   if (required.some((el) => !el)) return null;
 
   const win = doc.defaultView;
-  const getTime = typeof options.getTime === "function" ? options.getTime : () => new Date();
-  const isFrozen = typeof options.isFrozen === "function" ? options.isFrozen : () => false;
-  const onRadiantChange = typeof options.onRadiantChange === "function" ? options.onRadiantChange : () => {};
+  const opts = (options && options.dashboard) ? options.dashboard : (options || {});
+  const getTime = typeof opts.getTime === "function" ? opts.getTime : () => new Date();
+  const isFrozen = typeof opts.isFrozen === "function" ? opts.isFrozen : () => false;
+  const onRadiantChange = typeof opts.onRadiantChange === "function" ? opts.onRadiantChange : () => {};
   const segments = Array.from(els.twilightBar.querySelectorAll(".twilight-seg"));
   const standby = new Map();
   for (const [key, el] of Object.entries(els)) {
@@ -1061,8 +1062,9 @@ function createSkyViewController(doc, options = {}) {
   const win = doc.defaultView;
   const canvas = doc.getElementById("sky-canvas");
   if (!win || !canvas) return null;
-  const getTime = typeof options.getTime === "function" ? options.getTime : () => new Date();
-  const isFrozen = typeof options.isFrozen === "function" ? options.isFrozen : () => false;
+  const opts = (options && options.sky) ? options.sky : (options || {});
+  const getTime = typeof opts.getTime === "function" ? opts.getTime : () => new Date();
+  const isFrozen = typeof opts.isFrozen === "function" ? opts.isFrozen : () => false;
   const byId = (id) => doc.getElementById(id);
   const els = {
     drawer: byId("target-drawer"),
@@ -1492,10 +1494,11 @@ export function registerServiceWorker(win = window, options = {}) {
   if (!nav || !nav.serviceWorker || typeof nav.serviceWorker.register !== "function") {
     return null;
   }
+  const opts = (options && options.serviceWorker) ? options.serviceWorker : (options || {});
   const scriptUrl =
-    typeof options.scriptUrl === "string" ? options.scriptUrl : SERVICE_WORKER_SCRIPT_URL;
-  const onSuccess = typeof options.onSuccess === "function" ? options.onSuccess : () => {};
-  const onError = typeof options.onError === "function" ? options.onError : () => {};
+    typeof opts.scriptUrl === "string" ? opts.scriptUrl : SERVICE_WORKER_SCRIPT_URL;
+  const onSuccess = typeof opts.onSuccess === "function" ? opts.onSuccess : () => {};
+  const onError = typeof opts.onError === "function" ? opts.onError : () => {};
   win.addEventListener("load", () => {
     nav.serviceWorker.register(scriptUrl, { type: "module" }).then(onSuccess, onError);
   });
@@ -1506,7 +1509,8 @@ export function initOfflineBanner(doc = document, win = doc ? doc.defaultView : 
   if (!doc || !win) return null;
   const banner = doc.getElementById("offline-banner");
   if (!banner) return null;
-  const onChange = typeof options.onChange === "function" ? options.onChange : () => {};
+  const opts = (options && options.offlineBanner) ? options.offlineBanner : (options || {});
+  const onChange = typeof opts.onChange === "function" ? opts.onChange : () => {};
   let lastKnownOnline = null;
   const apply = (online) => {
     const next = Boolean(online);
@@ -1581,10 +1585,11 @@ export function initClearDataButton(doc = document, win = doc ? doc.defaultView 
   if (!doc) return null;
   const button = doc.getElementById(CLEAR_DATA_BUTTON_ID);
   if (!button) return null;
-  const storage = options.storage !== undefined ? options.storage : (win ? win.localStorage : null);
+  const opts = (options && options.clearData) ? options.clearData : (options || {});
+  const storage = opts.storage !== undefined ? opts.storage : (win ? win.localStorage : null);
   const handleClear = () => {
-    if (typeof options.onClear === "function") {
-      options.onClear();
+    if (typeof opts.onClear === "function") {
+      opts.onClear();
       return;
     }
     clearAllSavedData(storage, win);
@@ -1601,7 +1606,8 @@ export function initScotopicToggle(doc = document, win = doc ? doc.defaultView :
   if (!doc || !win || !doc.body) return null;
   const button = doc.getElementById("scotopic-toggle");
   if (!button) return null;
-  const storage = options.storage !== undefined ? options.storage : win.localStorage;
+  const opts = (options && options.scotopic) ? options.scotopic : (options || {});
+  const storage = opts.storage !== undefined ? opts.storage : win.localStorage;
   let active = false;
   function render() {
     button.setAttribute("aria-pressed", active ? "true" : "false");
@@ -1634,7 +1640,8 @@ export function initScotopicToggle(doc = document, win = doc ? doc.defaultView :
 
 export function initGlobalErrorBoundary(win = window, options = {}) {
   if (!win || typeof win.addEventListener !== "function") return null;
-  const onError = typeof options.onError === "function" ? options.onError : null;
+  const opts = (options && options.errorBoundary) ? options.errorBoundary : (options || {});
+  const onError = typeof opts.onError === "function" ? opts.onError : null;
   const stats = { errors: 0, rejections: 0, lastMessage: null };
   function warn(message) {
     if (typeof console !== "undefined" && console && typeof console.warn === "function") {
@@ -1679,9 +1686,11 @@ export function isNetworkOffline(win = window) {
   return Boolean(win && win.navigator && win.navigator.onLine === false);
 }
 
-export function initApp(doc = document) {
-  const win = doc.defaultView;
+export function initApp(doc = document, options = {}) {
+  const win = doc ? doc.defaultView : null;
   if (!win) return null;
+
+  const opts = options || {};
 
   let timeControl = null;
   let sky = null;
@@ -1694,10 +1703,17 @@ export function initApp(doc = document) {
         isFrozen,
         onRadiantChange: (marker) => {
           if (sky) sky.setRadiant(marker);
-        }
+        },
+        ...((opts.dashboard && typeof opts.dashboard === "object") ? opts.dashboard : {})
       })
     : null;
-  sky = doc.getElementById("sky-canvas") ? initSkyView(doc, { getTime, isFrozen }) : null;
+  sky = doc.getElementById("sky-canvas")
+    ? initSkyView(doc, {
+        getTime,
+        isFrozen,
+        ...((opts.sky && typeof opts.sky === "object") ? opts.sky : {})
+      })
+    : null;
   const onPassTrajectory = (payload) => {
     if (sky) sky.setPassTrack(payload ? payload.track : null);
   };
@@ -1750,7 +1766,8 @@ export function initApp(doc = document) {
     }
   }
   timeControl = createTimeControl(doc, {
-    onAnnounce: (message) => announceToRegion(doc, win, message)
+    onAnnounce: (message) => announceToRegion(doc, win, message),
+    ...((opts.timeControl && typeof opts.timeControl === "object") ? opts.timeControl : {})
   });
   const orientation = bootstrapOrientation(doc, sky);
   if (sky && typeof sky.setOnCompassExit === "function") {
@@ -1807,9 +1824,9 @@ export function initApp(doc = document) {
     if (!isFrozen()) maybeAnnouncePassRise();
   }, REFRESH_INTERVAL_MS);
 
-  const offlineBanner = initOfflineBanner(doc, win);
-  const serviceWorker = registerServiceWorker(win);
-  const errorBoundary = initGlobalErrorBoundary(win);
+  const offlineBanner = initOfflineBanner(doc, win, options);
+  const serviceWorker = registerServiceWorker(win, options);
+  const errorBoundary = initGlobalErrorBoundary(win, options);
   const scotopic = initScotopicToggle(doc, win);
   const clearData = initClearDataButton(doc, win, options);
 
