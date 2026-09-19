@@ -1720,6 +1720,58 @@ export function isNetworkOffline(win = window) {
   return Boolean(win && win.navigator && win.navigator.onLine === false);
 }
 
+export function initStickyHeaderObserver(doc, win) {
+  if (!doc || !win) return null;
+  const header =
+    (typeof doc.querySelector === "function" && doc.querySelector(".app-header")) ||
+    (typeof doc.getElementById === "function" && doc.getElementById("app-header")) ||
+    null;
+  if (!header) return null;
+
+  const updateHeaderHeight = () => {
+    try {
+      const height =
+        (typeof header.getBoundingClientRect === "function" && header.getBoundingClientRect().height) ||
+        header.offsetHeight ||
+        64;
+      if (doc.documentElement && typeof doc.documentElement.style?.setProperty === "function") {
+        doc.documentElement.style.setProperty("--header-actual-height", `${Math.round(height)}px`);
+      }
+    } catch {
+      // safe fallback
+    }
+  };
+
+  updateHeaderHeight();
+
+  let resizeObserver = null;
+  if (typeof win.ResizeObserver === "function") {
+    try {
+      resizeObserver = new win.ResizeObserver(() => updateHeaderHeight());
+      resizeObserver.observe(header);
+    } catch {
+      resizeObserver = null;
+    }
+  }
+
+  const onResize = () => updateHeaderHeight();
+  if (typeof win.addEventListener === "function") {
+    win.addEventListener("resize", onResize);
+  }
+
+  return {
+    update: updateHeaderHeight,
+    destroy: () => {
+      if (resizeObserver && typeof resizeObserver.disconnect === "function") {
+        try { resizeObserver.disconnect(); } catch {}
+      }
+      if (typeof win.removeEventListener === "function") {
+        win.removeEventListener("resize", onResize);
+      }
+    }
+  };
+}
+
 export function initApp(doc = document, options = {}) {
   const win = doc ? doc.defaultView : null;
   if (!win) return null;
@@ -1862,6 +1914,7 @@ export function initApp(doc = document, options = {}) {
   const serviceWorker = registerServiceWorker(win, options);
   const errorBoundary = initGlobalErrorBoundary(win, options);
   const scotopic = initScotopicToggle(doc, win);
+  const stickyHeader = initStickyHeaderObserver(doc, win);
   const clearData = initClearDataButton(doc, win, options);
 
   function destroy() {
@@ -1883,10 +1936,12 @@ export function initApp(doc = document, options = {}) {
     if (offlineBanner && typeof offlineBanner.dispose === "function") offlineBanner.dispose();
     if (errorBoundary && typeof errorBoundary.dispose === "function") errorBoundary.dispose();
     if (scotopic && typeof scotopic.dispose === "function") scotopic.dispose();
+    if (stickyHeader && typeof stickyHeader.destroy === "function") stickyHeader.destroy();
     if (clearData && typeof clearData.dispose === "function") clearData.dispose();
   }
 
   const app = { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet, spaceWeather, skyClarity, stargazeScore, orientation, offlineBanner, serviceWorker, errorBoundary, scotopic };
+  app.stickyHeader = stickyHeader;
   app.clearData = clearData;
   app.destroy = destroy;
   return app;

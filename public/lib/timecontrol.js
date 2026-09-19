@@ -171,6 +171,25 @@ export function createTimeControl(doc, hooks = {}) {
   }
 
   const presetButtons = Array.from(presetsWrap.querySelectorAll("[data-preset]"));
+  const resetButtons = Array.from(
+    new Set([
+      resetButton,
+      ...Array.from(doc.querySelectorAll ? doc.querySelectorAll("[data-action='reset-time'], .simulation-reset") : [])
+    ].filter(Boolean))
+  );
+  const pills = Array.from(
+    new Set([
+      pill,
+      ...Array.from(doc.querySelectorAll ? doc.querySelectorAll(".simulation-pill") : [])
+    ].filter(Boolean))
+  );
+  const pillLabels = Array.from(
+    new Set([
+      pillLabel,
+      ...Array.from(doc.querySelectorAll ? doc.querySelectorAll(".simulation-pill-text") : [])
+    ].filter(Boolean))
+  );
+
   const state = {
     simulated: false,
     anchorMs: Date.now(),
@@ -205,11 +224,14 @@ export function createTimeControl(doc, hooks = {}) {
       ? formatOffsetReadout(state.offsetMinutes)
       : "NOW";
     if (state.simulated) {
-      pillLabel.textContent = formatSimulationPill(
+      const formatted = formatSimulationPill(
         state.offsetMinutes,
         new Date(state.targetMs),
         state.timeZone
       );
+      for (const pl of pillLabels) {
+        pl.textContent = formatted;
+      }
       slider.setAttribute(
         "aria-valuetext",
         formatScrubberValueText(new Date(state.targetMs), state.timeZone)
@@ -223,9 +245,13 @@ export function createTimeControl(doc, hooks = {}) {
     const ready = Boolean(state.observer);
     slider.disabled = !ready;
     for (const button of presetButtons) button.disabled = !ready;
-    resetButton.hidden = !state.simulated;
-    resetButton.disabled = !state.simulated;
-    pill.hidden = !state.simulated;
+    for (const btn of resetButtons) {
+      btn.hidden = !state.simulated;
+      btn.disabled = !state.simulated;
+    }
+    for (const p of pills) {
+      p.hidden = !state.simulated;
+    }
     if (dock) dock.classList.toggle("is-simulating", state.simulated);
   }
 
@@ -312,7 +338,9 @@ export function createTimeControl(doc, hooks = {}) {
     if (state.destroyed) return;
     state.destroyed = true;
     slider.removeEventListener("input", handleScrubInput);
-    resetButton.removeEventListener("click", handleReset);
+    for (const btn of resetButtons) {
+      btn.removeEventListener("click", handleReset);
+    }
     for (const [button, handler] of presetListeners) {
       button.removeEventListener("click", handler);
     }
@@ -320,7 +348,9 @@ export function createTimeControl(doc, hooks = {}) {
   }
 
   slider.addEventListener("input", handleScrubInput);
-  resetButton.addEventListener("click", handleReset);
+  for (const btn of resetButtons) {
+    btn.addEventListener("click", handleReset);
+  }
   const presetListeners = presetButtons.map((button) => {
     const handler = () => handlePreset(button);
     button.addEventListener("click", handler);

@@ -1,5 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { initStickyHeaderObserver } from "../public/app.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const rootDir = path.resolve(__dirname, "..");
 
 import {
   SCRUBBER_MIN_OFFSET_MINUTES,
@@ -393,3 +402,127 @@ test("destroy detaches every listener so no events leak afterwards", () => {
   env.resetButton.fire("click");
   assert.equal(env.dispatched.length, 0);
 });
+
+test("simulation indicator visibility, multi-target bindings and timestamp synchronization", () => {
+  const env = createEnvironment();
+  const announcements = [];
+  const control = createTimeControl(env.doc, { onAnnounce: (m) => announcements.push(m) });
+  control.setObserver(getObserver(BERLIN.lat, BERLIN.lon, BERLIN.elevation));
+  control.setTimeZone("UTC");
+
+  // Initial dormant state
+  assert.equal(env.pill.hidden, true);
+  assert.equal(env.resetButton.hidden, true);
+  assert.equal(control.isSimulating(), false);
+
+  // Scrubbing enters simulation and unhides indicator
+  env.slider.value = "120"; // +2 hours
+  env.slider.fire("input");
+  assert.equal(env.pill.hidden, false);
+  assert.equal(env.resetButton.hidden, false);
+  assert.equal(env.resetButton.disabled, false);
+  assert.equal(control.isSimulating(), true);
+  assert.match(env.pillLabel.textContent, /^SIMULATION TIME: \+02h 00m/);
+
+  // Timezone update propagates to pill
+  control.setTimeZone("Asia/Tokyo");
+  assert.match(env.pillLabel.textContent, /SIMULATION TIME: \+02h 00m/);
+
+  // Reset action collapses indicator and resets time
+  env.resetButton.fire("click");
+  assert.equal(env.pill.hidden, true);
+  assert.equal(env.resetButton.hidden, true);
+  assert.equal(env.slider.value, "0");
+  assert.equal(env.readout.textContent, "NOW");
+  assert.equal(control.isSimulating(), false);
+
+  control.destroy();
+});
+
+test("index.html docks simulation-pill inside time-scrubber-dock and keeps app-header clean", () => {
+  const html = fs.readFileSync(path.join(rootDir, "public", "index.html"), "utf8");
+
+  // Verify simulation-pill is inside time-scrubber-dock
+  const dockMatch = html.match(/<div id="time-scrubber-dock"[^>]*>([\s\S]*?)<\/div>\s*<div id="reticle-controls"/);
+  assert.ok(dockMatch, "time-scrubber-dock must exist in index.html");
+  assert.match(dockMatch[1], /<div id="simulation-pill"/, "simulation-pill must be nested inside time-scrubber-dock");
+  assert.match(dockMatch[1], /<span[^>]*id="simulation-pill-label"/, "simulation-pill-label inside dock");
+  assert.match(dockMatch[1], /<button[^>]*id="reset-time"[^>]*>Reset to Now<\/button>/, "reset-time inside dock");
+
+  // Verify app-header does NOT contain simulation-pill
+  const headerMatch = html.match(/<header class="app-header">([\s\S]*?)<\/header>/);
+  assert.ok(headerMatch, "app-header must exist in index.html");
+  assert.doesNotMatch(headerMatch[1], /id="simulation-pill"/, "app-header must not contain simulation-pill");
+});
+
+test("styles.css enforces sticky header height tokens and scroll-margin-top on telemetry cards", () => {
+  const css = fs.readFileSync(path.join(rootDir, "public", "styles.css"), "utf8");
+
+  // Header tokens in :root
+  assert.match(css, /--header-height:\s*64px;/, "--header-height must be defined in :root");
+  assert.match(css, /--header-actual-height:\s*var\(--header-height\);/, "--header-actual-height token in :root");
+
+  // Sticky header sizing
+  assert.match(css, /\.app-header\s*\{[\s\S]*?position:\s*sticky;/);
+  assert.match(css, /\.app-header-inner\s*\{[\s\S]*?min-height:\s*var\(--header-height\);/);
+
+  // Telemetry cards and panels have scroll-margin-top
+  assert.match(
+    css,
+    /\.card,\s*\.sky-panel\s*\{[\s\S]*?scroll-margin-top:\s*calc\(var\(--header-actual-height,\s*var\(--header-height\)\)\s*\+\s*1rem\);/
+  );
+
+  // Scrubber dock simulation pill layout
+  assert.match(css, /\.scrubber-dock\s+\.simulation-pill\s*\{[\s\S]*?flex-basis:\s*100%;/);
+  assert.match(css, /\.scrubber-dock\s+\.simulation-pill\s*\{[\s\S]*?justify-content:\s*space-between;/);
+});
+
+test("app.js exports initStickyHeaderObserver and updates --header-actual-height dynamically", () => {
+  let observedEl = null;
+  let observerDisconnected = false;
+  class MockResizeObserver {
+    constructor(cb) {
+      this.cb = cb;
+    }
+    observe(el) {
+      observedEl = el;
+    }
+    disconnect() {
+      observerDisconnected = true;
+    }
+  }
+
+  const setProperties = new Map();
+  const mockDoc = {
+    documentElement: {
+      style: {
+        setProperty(name, val) {
+          setProperties.set(name, val);
+        }
+      }
+    },
+    querySelector(sel) {
+      if (sel === ".app-header") {
+        return {
+          offsetHeight: 64,
+          getBoundingClientRect: () => ({ height: 64 })
+        };
+      }
+      return null;
+    }
+  };
+  const mockWin = {
+    ResizeObserver: MockResizeObserver,
+    addEventListener(type, fn) {},
+    removeEventListener(type, fn) {}
+  };
+
+  const observer = initStickyHeaderObserver(mockDoc, mockWin);
+  assert.ok(observer, "initStickyHeaderObserver returns handle");
+  assert.equal(setProperties.get("--header-actual-height"), "64px");
+  assert.ok(observedEl, "header element observed");
+
+  observer.destroy();
+  assert.equal(observerDisconnected, true, "ResizeObserver disconnected on destroy");
+});
+
