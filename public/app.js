@@ -1068,6 +1068,7 @@ function createSkyViewController(doc, options = {}) {
   const byId = (id) => doc.getElementById(id);
   const els = {
     drawer: byId("target-drawer"),
+    drawerBackdrop: byId("drawer-backdrop"),
     drawerKind: byId("drawer-kind"),
     drawerTitle: byId("drawer-title"),
     drawerClose: byId("drawer-close"),
@@ -1140,8 +1141,12 @@ function createSkyViewController(doc, options = {}) {
       lastTriggerElement = doc.activeElement instanceof win.HTMLElement ? doc.activeElement : null;
       drawerOpen = true;
       els.drawer.removeAttribute("hidden");
+      if (els.drawerBackdrop) els.drawerBackdrop.removeAttribute("hidden");
       win.requestAnimationFrame(() => {
-        win.requestAnimationFrame(() => els.drawer.classList.add("is-open"));
+        win.requestAnimationFrame(() => {
+          els.drawer.classList.add("is-open");
+          if (els.drawerBackdrop) els.drawerBackdrop.classList.add("is-open");
+        });
       });
     }
     if (els.drawerClose) els.drawerClose.disabled = false;
@@ -1152,10 +1157,14 @@ function createSkyViewController(doc, options = {}) {
     drawerOpen = false;
     if (els.drawerClose) els.drawerClose.disabled = true;
     els.drawer.classList.remove("is-open");
+    if (els.drawerBackdrop) els.drawerBackdrop.classList.remove("is-open");
     if (drawerHideTimer !== null) win.clearTimeout(drawerHideTimer);
     drawerHideTimer = win.setTimeout(() => {
       drawerHideTimer = null;
-      if (!drawerOpen) els.drawer.setAttribute("hidden", "");
+      if (!drawerOpen) {
+        els.drawer.setAttribute("hidden", "");
+        if (els.drawerBackdrop) els.drawerBackdrop.setAttribute("hidden", "");
+      }
     }, DRAWER_TRANSITION_MS);
     if (lastTriggerElement && typeof lastTriggerElement.focus === "function") {
       lastTriggerElement.focus();
@@ -1271,9 +1280,16 @@ function createSkyViewController(doc, options = {}) {
     els.drawerClose.disabled = false;
     els.drawerClose.addEventListener("click", onDrawerCloseClick);
   }
+  const onBackdropClick = () => {
+    if (drawerOpen) skyview.clearSelection();
+  };
+  if (els.drawerBackdrop) {
+    els.drawerBackdrop.addEventListener("click", onBackdropClick);
+  }
   const onDrawerTransitionEnd = (event) => {
     if (event.target === els.drawer && !drawerOpen) {
       els.drawer.setAttribute("hidden", "");
+      if (els.drawerBackdrop) els.drawerBackdrop.setAttribute("hidden", "");
     }
   };
   if (els.drawer) {
@@ -1293,6 +1309,20 @@ function createSkyViewController(doc, options = {}) {
     event.preventDefault();
     skyview.clearSelection();
   });
+  const onDocumentClick = (event) => {
+    if (!drawerOpen || !els.drawer) return;
+    const target = event.target;
+    if (!target) return;
+    if (els.drawer.contains(target)) return;
+    const dialog = byId("location-dialog");
+    if (dialog && dialog.open) return;
+    const scrubberDock = byId("time-scrubber-dock");
+    if (scrubberDock && scrubberDock.contains(target)) return;
+    if (els.bodiesList && els.bodiesList.contains(target)) return;
+    if (target === canvas) return;
+    skyview.clearSelection();
+  };
+  doc.addEventListener("click", onDocumentClick);
 
   function syncToggleButton() {
     toggleButton.setAttribute("aria-pressed", String(overlaysEnabled));
@@ -1378,6 +1408,10 @@ function createSkyViewController(doc, options = {}) {
       }
       if (typeof doc.removeEventListener === "function") {
         doc.removeEventListener("keydown", onKeyDown);
+        doc.removeEventListener("click", onDocumentClick);
+      }
+      if (els.drawerBackdrop && typeof els.drawerBackdrop.removeEventListener === "function") {
+        els.drawerBackdrop.removeEventListener("click", onBackdropClick);
       }
       if (els.drawer && typeof els.drawer.removeEventListener === "function") {
         els.drawer.removeEventListener("transitionend", onDrawerTransitionEnd);

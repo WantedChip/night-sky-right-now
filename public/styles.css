@@ -153,6 +153,10 @@ body.scotopic-mode .btn.is-active {
   color: var(--color-text-primary);
 }
 
+body.scotopic-mode .drawer-backdrop {
+  background-color: rgb(18 4 4 / 0.55);
+}
+
 *,
 *::before,
 *::after {
@@ -512,7 +516,8 @@ h3 {
   font-size: 0.875rem;
   font-weight: 500;
   text-decoration: none;
-  translate: 0 calc(-100% - var(--space-6));
+  translate: 0 -200%;
+  transition: translate var(--motion-fast) var(--motion-ease-out);
 }
 
 .skip-link:focus-visible {
@@ -641,6 +646,8 @@ h3 {
 }
 
 .scrubber-dock {
+  position: relative;
+  z-index: 65;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -940,6 +947,23 @@ main > .empty-note {
   line-height: 1.45;
 }
 
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  background-color: rgb(3 5 9 / 0.45);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-base) var(--motion-ease-out);
+}
+
+.drawer-backdrop.is-open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 .drawer {
   position: fixed;
   right: var(--space-3);
@@ -1132,8 +1156,11 @@ main > .empty-note {
 }
 
 .app-footer {
+  position: relative;
+  z-index: 65;
   margin-top: var(--space-12);
   padding-block: var(--space-6);
+  padding-bottom: calc(var(--space-6) + 120px);
   border-top: var(--hairline) solid var(--color-border-subtle);
   color: var(--color-text-dim);
   font-size: 0.8125rem;
@@ -1347,6 +1374,14 @@ main > .empty-note {
 
   .visible-tonight {
     margin-top: var(--space-8);
+  }
+
+  .drawer {
+    right: var(--space-6);
+    bottom: var(--space-6);
+    left: auto;
+    max-width: 440px;
+    margin-inline: 0;
   }
 }
 

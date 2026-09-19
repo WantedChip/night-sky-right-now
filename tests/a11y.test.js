@@ -14,7 +14,8 @@ const appUrl = pathToFileURL(path.join(publicDir, "app.js")).href;
 const {
   composeSelectionAnnouncement,
   composePassRiseAnnouncement,
-  PASS_RISE_ANNOUNCE_WINDOW_MS
+  PASS_RISE_ANNOUNCE_WINDOW_MS,
+  initSkyView
 } = await import(appUrl);
 
 function extractRuleBlock(source, selector) {
@@ -329,6 +330,14 @@ describe("focus visibility and touch-target geometry", () => {
     assert.match(ruleBody(".body-row"), /min-height:\s*56px/);
   });
 
+  it("hides skip link off-screen until focused with smooth motion transition", () => {
+    const skipBody = ruleBody(".skip-link");
+    assert.match(skipBody, /translate:\s*0\s+-200%/, "skip-link must translate -200% vertically to stay off-screen on load");
+    assert.match(skipBody, /transition:\s*translate\s+var\(--motion-fast\)\s+var\(--motion-ease-out\)/, "skip-link must transition translate with fast ease-out motion");
+    const focusVisibleBody = ruleBody(".skip-link:focus-visible");
+    assert.match(focusVisibleBody, /translate:\s*0\s+0/, "skip-link:focus-visible must reset translate to 0 0");
+  });
+
   it("restricts the sub-AAA faint token to decorative corner registration marks only", () => {
     const usages = topLevelRules
       .filter(([, body]) => /var\(--color-text-faint\)/.test(body))
@@ -491,5 +500,200 @@ describe("keyboard operability wiring (app.js)", () => {
     assert.match(appSource, /row\.className = "body-row";/);
     assert.match(appSource, /skyview\.selectBody\(body\.body\)/);
     assert.match(appSource, /highlightListRow\(skyview\.getSelection\(\)\?\.name \?\? null\);/);
+  });
+});
+
+describe("target inspector drawer layout and dismiss wiring", () => {
+  it("ships the target drawer backdrop and dismiss button affordances", () => {
+    assert.match(indexHtml, /<div id="drawer-backdrop" class="drawer-backdrop"[^>]*hidden/);
+    assert.match(indexHtml, /<button type="button" id="drawer-close" class="btn icon-btn"[^>]*aria-label="Close target details"[^>]*title="Close target details \(Esc\)"/);
+    const backdropRule = ruleBody(".drawer-backdrop");
+    assert.match(backdropRule, /position:\s*fixed/);
+    assert.match(backdropRule, /z-index:\s*55/);
+    assert.match(backdropRule, /backdrop-filter:\s*blur/);
+    const backdropOpen = ruleBody(".drawer-backdrop.is-open");
+    assert.match(backdropOpen, /opacity:\s*1/);
+    assert.match(stylesCss, /body\.scotopic-mode \.drawer-backdrop\s*\{\s*background-color:\s*rgb\(18 4 4 \/ 0\.55\)/);
+  });
+
+  it("guarantees time scrubber dock and footer stay above backdrop and remain interactive", () => {
+    const dockRule = ruleBody(".scrubber-dock");
+    assert.match(dockRule, /position:\s*relative/);
+    assert.match(dockRule, /z-index:\s*65/);
+    const footerRule = ruleBody(".app-footer");
+    assert.match(footerRule, /position:\s*relative/);
+    assert.match(footerRule, /z-index:\s*65/);
+    assert.match(footerRule, /padding-bottom:\s*calc/);
+    assert.match(stylesCss, /@media\s*\(min-width:\s*1024px\)[^{]*\{[\s\S]*?\.drawer\s*\{[^}]*right:\s*var\(--space-6\)/);
+  });
+
+  it("wires outside click and backdrop click dismissal in app.js yielding to drawer, scrubber, list and dialog", () => {
+    assert.match(appSource, /const onDocumentClick = \(event\) => \{/);
+    assert.match(appSource, /if \(!drawerOpen \|\| !els\.drawer\) return;/);
+    assert.match(appSource, /if \(els\.drawer\.contains\(target\)\) return;/);
+    assert.match(appSource, /if \(scrubberDock && scrubberDock\.contains\(target\)\) return;/);
+    assert.match(appSource, /if \(els\.bodiesList && els\.bodiesList\.contains\(target\)\) return;/);
+    assert.match(appSource, /skyview\.clearSelection\(\);/);
+    assert.match(appSource, /doc\.addEventListener\("click", onDocumentClick\);/);
+    assert.match(appSource, /els\.drawerBackdrop\.addEventListener\("click", onBackdropClick\);/);
+  });
+
+  it("cleans up document click and backdrop click listeners on destroy", () => {
+    assert.match(appSource, /doc\.removeEventListener\("click", onDocumentClick\);/);
+    assert.match(appSource, /els\.drawerBackdrop\.removeEventListener\("click", onBackdropClick\);/);
+  });
+
+  it("functionally registers and tears down drawer keyboard and click listeners on doc", () => {
+    const docListeners = new Map();
+    const winListeners = new Map();
+    const classes = new Map();
+
+    const win = {
+      addEventListener(t, fn) {
+        if (!winListeners.has(t)) winListeners.set(t, []);
+        winListeners.get(t).push(fn);
+      },
+      removeEventListener(t, fn) {
+        const list = winListeners.get(t) || [];
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+      dispatchEvent(evt) {
+        const list = winListeners.get(evt.type) || [];
+        for (const fn of [...list]) fn(evt);
+      },
+      requestAnimationFrame(fn) { return 1; },
+      cancelAnimationFrame() {},
+      setTimeout(fn, ms) { return 1; },
+      clearTimeout() {},
+      setInterval(fn, ms) { return 1; },
+      clearInterval() {},
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      devicePixelRatio: 1,
+      matchMedia() { return { matches: false, addEventListener() {}, removeEventListener() {} }; },
+      MutationObserver: class { observe() {} disconnect() {} },
+      ResizeObserver: class { observe() {} disconnect() {} },
+      getComputedStyle() { return { getPropertyValue: () => "" }; },
+      HTMLElement: function () {}
+    };
+
+    const doc = {
+      defaultView: win,
+      body: null,
+      getElementById: (id) => elements.get(id) || null,
+      createElement: (tag) => createMockEl("", tag),
+      addEventListener(t, fn) {
+        if (!docListeners.has(t)) docListeners.set(t, []);
+        docListeners.get(t).push(fn);
+      },
+      removeEventListener(t, fn) {
+        const list = docListeners.get(t) || [];
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+      dispatchEvent(evt) {
+        const list = docListeners.get(evt.type) || [];
+        for (const fn of [...list]) fn(evt);
+      }
+    };
+    win.document = doc;
+
+    function createMockEl(id, tag = "div") {
+      const elClasses = new Set();
+      classes.set(id, elClasses);
+      const listeners = new Map();
+      const children = [];
+      const el = {
+        id,
+        tagName: tag.toUpperCase(),
+        textContent: "",
+        hidden: id === "target-drawer" || id === "drawer-backdrop",
+        disabled: false,
+        dataset: {},
+        children,
+        parentElement: null,
+        ownerDocument: doc,
+        classList: {
+          add: (...c) => c.forEach((cls) => elClasses.add(cls)),
+          remove: (...c) => c.forEach((cls) => elClasses.delete(cls)),
+          contains: (cls) => elClasses.has(cls)
+        },
+        setAttribute(k, v) { if (k === "hidden") this.hidden = true; },
+        removeAttribute(k) { if (k === "hidden") this.hidden = false; },
+        hasAttribute(k) { return k === "hidden" ? this.hidden : false; },
+        addEventListener(t, fn) {
+          if (!listeners.has(t)) listeners.set(t, []);
+          listeners.get(t).push(fn);
+        },
+        removeEventListener(t, fn) {
+          const list = listeners.get(t) || [];
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        },
+        dispatchEvent(evt) {
+          const list = listeners.get(evt.type) || [];
+          for (const fn of [...list]) fn(evt);
+        },
+        click() {
+          this.dispatchEvent({ type: "click", target: el, preventDefault() {} });
+        },
+        appendChild(child) {
+          children.push(child);
+          child.parentElement = el;
+          return child;
+        },
+        querySelectorAll() { return []; },
+        querySelector() { return null; },
+        contains(target) {
+          if (target === el) return true;
+          return children.some((c) => c === target || (c.contains && c.contains(target)));
+        },
+        focus() {},
+        getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 600 }; },
+        getContext() {
+          return {
+            setTransform: () => {}, clearRect: () => {}, beginPath: () => {}, arc: () => {},
+            fill: () => {}, stroke: () => {}, moveTo: () => {}, lineTo: () => {},
+            fillText: () => {}, strokeText: () => {}, measureText: () => ({ width: 50 }),
+            save: () => {}, restore: () => {}, clip: () => {},
+            createRadialGradient: () => ({ addColorStop: () => {} }),
+            strokeStyle: "", fillStyle: "", lineWidth: 1
+          };
+        }
+      };
+      return el;
+    }
+
+    doc.body = createMockEl("body", "body");
+
+    const elementIds = [
+      "sky-canvas", "target-drawer", "drawer-backdrop", "drawer-kind", "drawer-title",
+      "drawer-close", "drawer-plain", "drawer-strip", "visible-bodies-list",
+      "a11y-live-region", "sky-layers-toggle", "location-dialog", "time-scrubber-dock"
+    ];
+    const elements = new Map();
+    for (const id of elementIds) {
+      elements.set(id, createMockEl(id, id === "sky-canvas" ? "canvas" : id.includes("close") ? "button" : "div"));
+    }
+
+    const controller = initSkyView(doc, { sky: {} });
+    assert.ok(controller, "initSkyView must return controller");
+
+    const drawerEl = elements.get("target-drawer");
+    const backdropEl = elements.get("drawer-backdrop");
+
+    // Initial state: hidden
+    assert.equal(drawerEl.hidden, true, "drawer should be hidden initially");
+    assert.equal(backdropEl.hidden, true, "backdrop should be hidden initially");
+
+    // Listeners are attached
+    assert.ok(docListeners.has("keydown"), "keydown listener must be attached to doc");
+    assert.ok(docListeners.has("click"), "click listener must be attached to doc");
+    assert.ok(docListeners.get("keydown").length >= 1, "at least one keydown listener");
+    assert.ok(docListeners.get("click").length >= 1, "at least one click listener");
+
+    // Clean teardown
+    controller.destroy();
+    assert.equal(docListeners.get("click").length, 0, "click listener must be cleanly detached on destroy");
   });
 });
