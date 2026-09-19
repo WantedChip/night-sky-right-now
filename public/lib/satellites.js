@@ -1272,6 +1272,7 @@ export function createIssPassPlanner(doc, options = {}) {
   }
 
   function onLocationChange(event) {
+    if (state.destroyed) return;
     applyLocation(event?.detail);
   }
 
@@ -1301,8 +1302,13 @@ export function createIssPassPlanner(doc, options = {}) {
   }
 
   els.button.addEventListener("click", onButtonClick);
-  if (typeof doc.addEventListener === "function") {
+  if (typeof win?.addEventListener === "function") {
+    win.addEventListener("locationchange", onLocationChange);
+  }
+  if (doc && doc !== win && typeof doc.addEventListener === "function") {
     doc.addEventListener("locationchange", onLocationChange);
+  }
+  if (typeof doc?.addEventListener === "function") {
     doc.addEventListener("visibilitychange", onVisibilityChange);
   }
 
@@ -1326,8 +1332,13 @@ export function createIssPassPlanner(doc, options = {}) {
       if (state.destroyed) return;
       state.destroyed = true;
       stopTicker();
-      if (typeof doc.removeEventListener === "function") {
+      if (typeof win?.removeEventListener === "function") {
+        win.removeEventListener("locationchange", onLocationChange);
+      }
+      if (doc && doc !== win && typeof doc.removeEventListener === "function") {
         doc.removeEventListener("locationchange", onLocationChange);
+      }
+      if (typeof doc?.removeEventListener === "function") {
         doc.removeEventListener("visibilitychange", onVisibilityChange);
       }
       if (typeof els.button.removeEventListener === "function") {
@@ -1865,6 +1876,7 @@ export function createSatelliteFleet(doc, options = {}) {
   }
 
   function onLocationChange(event) {
+    if (state.destroyed) return;
     applyLocation(event?.detail);
   }
 
@@ -1925,8 +1937,13 @@ export function createSatelliteFleet(doc, options = {}) {
   }
 
   els.button.addEventListener("click", onButtonClick);
-  if (typeof doc.addEventListener === "function") {
+  if (typeof win?.addEventListener === "function") {
+    win.addEventListener("locationchange", onLocationChange);
+  }
+  if (doc && doc !== win && typeof doc.addEventListener === "function") {
     doc.addEventListener("locationchange", onLocationChange);
+  }
+  if (typeof doc?.addEventListener === "function") {
     doc.addEventListener("visibilitychange", onVisibilityChange);
   }
 
@@ -1956,6 +1973,7 @@ export function createSatelliteFleet(doc, options = {}) {
       targetsReady: state.targetsReady,
       readyGroups: SATELLITE_FLEET.filter((entry) => groupReady(entry.key)).map((entry) => entry.key),
       positionPresent: Boolean(state.position),
+      observerPresent: Boolean(state.observer),
       passCount: (state.passes[state.activeKey] ?? []).length,
       selectedVisibility: state.selections[state.activeKey]?.visibility ?? null,
       nakedEyeSelected: passIsNakedEye(state.selections[state.activeKey]),
@@ -1967,8 +1985,13 @@ export function createSatelliteFleet(doc, options = {}) {
       if (state.destroyed) return;
       state.destroyed = true;
       stopTicker();
-      if (typeof doc.removeEventListener === "function") {
+      if (typeof win?.removeEventListener === "function") {
+        win.removeEventListener("locationchange", onLocationChange);
+      }
+      if (doc && doc !== win && typeof doc.removeEventListener === "function") {
         doc.removeEventListener("locationchange", onLocationChange);
+      }
+      if (typeof doc?.removeEventListener === "function") {
         doc.removeEventListener("visibilitychange", onVisibilityChange);
       }
       if (typeof els.button.removeEventListener === "function") {

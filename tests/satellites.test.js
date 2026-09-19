@@ -819,6 +819,7 @@ function createElementWithListeners() {
 function createPlannerEnvironment({ omit } = {}) {
   const intervals = [];
   let nextId = 1;
+  const winListeners = new Map();
   const win = {
     setInterval(fn, ms) {
       const id = nextId++;
@@ -828,6 +829,21 @@ function createPlannerEnvironment({ omit } = {}) {
     clearInterval(id) {
       const index = intervals.findIndex((entry) => entry.id === id);
       if (index >= 0) intervals.splice(index, 1);
+    },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const registered = winListeners.get(type) || [];
+      const index = registered.indexOf(fn);
+      if (index >= 0) registered.splice(index, 1);
+    },
+    dispatchEvent(event) {
+      const type = event?.type;
+      const registered = winListeners.get(type) || [];
+      for (const fn of registered) fn(event);
+      return true;
     }
   };
   const ids = [
@@ -853,6 +869,12 @@ function createPlannerEnvironment({ omit } = {}) {
       const registered = docListeners.get(type) || [];
       const index = registered.indexOf(fn);
       if (index >= 0) registered.splice(index, 1);
+    },
+    dispatchEvent(event) {
+      const type = event?.type;
+      const registered = docListeners.get(type) || [];
+      for (const fn of registered) fn(event);
+      return true;
     }
   };
   const PLANNER_KEYS = {
@@ -867,7 +889,7 @@ function createPlannerEnvironment({ omit } = {}) {
   const els = Object.fromEntries(
     [...elements.entries()].map(([id, el]) => [PLANNER_KEYS[id], el])
   );
-  return { win, doc, intervals, els, docListeners };
+  return { win, doc, intervals, els, docListeners, winListeners };
 }
 
 test('pass planner renders countdown, badge and toggles the sky-chart trajectory', async () => {
@@ -1134,6 +1156,7 @@ function createFleetChip(key) {
 function createFleetEnvironment({ omit } = {}) {
   const intervals = [];
   let nextId = 1;
+  const winListeners = new Map();
   const win = {
     setInterval(fn, ms) {
       const id = nextId++;
@@ -1143,6 +1166,21 @@ function createFleetEnvironment({ omit } = {}) {
     clearInterval(id) {
       const index = intervals.findIndex((entry) => entry.id === id);
       if (index >= 0) intervals.splice(index, 1);
+    },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const registered = winListeners.get(type) || [];
+      const index = registered.indexOf(fn);
+      if (index >= 0) registered.splice(index, 1);
+    },
+    dispatchEvent(event) {
+      const type = event?.type;
+      const registered = winListeners.get(type) || [];
+      for (const fn of registered) fn(event);
+      return true;
     }
   };
   const chips = ['iss', 'tiangong', 'starlink'].map((key) => createFleetChip(key));
@@ -1185,6 +1223,12 @@ function createFleetEnvironment({ omit } = {}) {
       const registered = docListeners.get(type) || [];
       const index = registered.indexOf(fn);
       if (index >= 0) registered.splice(index, 1);
+    },
+    dispatchEvent(event) {
+      const type = event?.type;
+      const registered = docListeners.get(type) || [];
+      for (const fn of registered) fn(event);
+      return true;
     }
   };
   const els = Object.fromEntries(
@@ -1198,7 +1242,8 @@ function createFleetEnvironment({ omit } = {}) {
     canvas: elements.get('iss-world-map'),
     beacon: elements.get('iss-beacon'),
     els,
-    docListeners
+    docListeners,
+    winListeners
   };
 }
 
@@ -1411,4 +1456,128 @@ test('fleet emits active-tab selection changes through the cloud-aware synthesis
       'tab switch emits the newly selected spacecraft pass');
   }
   fleetController.destroy();
+});
+
+test('satellite fleet updates observerPresent and begins 48-hour pass scan when locationchange fires on window or document', async () => {
+  const env = createFleetEnvironment();
+  const toggles = [];
+  let viewedMs =
+    Math.max(epochDate(createSatrec(ISS_LINE1, ISS_LINE2)).getTime(),
+      epochDate(createSatrec(CSS_LINE1, CSS_LINE2)).getTime()) + 3600000;
+  const fleetController = createSatelliteFleet(env.doc, {
+    getTle: async (satId) => fleetTleProvider(satId),
+    now: () => new Date(viewedMs),
+    getTime: () => new Date(viewedMs),
+    formatClock: () => '20:42',
+    rescanIntervalMs: 6 * 3600 * 1000,
+    onTrajectoryToggle: (payload) => toggles.push(payload)
+  });
+  assert.ok(fleetController);
+  await fleetController.whenReady;
+
+  // Initial standby state: no observer set
+  const initial = fleetController.getState();
+  assert.equal(initial.observerPresent, false, 'observerPresent is false initially');
+  assert.equal(initial.scanning, false, 'scanning is false initially');
+  assert.equal(initial.passCount, 0, 'passCount is 0 initially');
+  assert.equal(env.els.button.disabled, true, 'Show Pass on Sky Chart is disabled initially');
+  assert.equal(env.els.passPlain.textContent, 'Flyover predictions appear once your location is set.');
+
+  // Verify listeners were registered on both window and document
+  assert.equal((env.winListeners.get('locationchange') || []).length, 1, 'fleet registers locationchange on window');
+  assert.equal((env.docListeners.get('locationchange') || []).length, 1, 'fleet registers locationchange on document');
+
+  // Dispatch locationchange on window (as happens in the browser via window.dispatchEvent)
+  env.win.dispatchEvent({
+    type: 'locationchange',
+    detail: { lat: 48.137, lon: 11.575, elevation: 520 }
+  });
+
+  // State should immediately reflect observerPresent = true and scanning = true
+  const afterWinEvent = fleetController.getState();
+  assert.equal(afterWinEvent.observerPresent, true, 'observerPresent transitions to true upon locationchange on window');
+  assert.equal(afterWinEvent.scanning, true, 'scanning begins immediately upon locationchange');
+  assert.match(env.els.passPlain.textContent, /Scanning the next 48 hours for/);
+
+  // Complete the pass scan
+  await fleetController.refresh();
+
+  const scanned = fleetController.getState();
+  assert.ok(scanned.passCount > 0, `passes found: ${scanned.passCount}`);
+  assert.equal(scanned.observerPresent, true);
+  assert.equal(env.els.button.disabled, false, 'Show Pass on Sky Chart enables when passes exist');
+
+  // Verify "Show Pass on Sky Chart" plots trajectory
+  env.els.button.listeners.click[0]();
+  assert.equal(fleetController.getState().showOnChart, true);
+  assert.equal(env.els.button.getAttribute('aria-pressed'), 'true');
+  assert.ok(toggles.length > 0 && toggles[toggles.length - 1] !== null);
+  assert.equal(toggles[toggles.length - 1].name, 'ISS (ZARYA)');
+
+  // Clear observer location via locationchange on window
+  env.win.dispatchEvent({
+    type: 'locationchange',
+    detail: null
+  });
+
+  const cleared = fleetController.getState();
+  assert.equal(cleared.observerPresent, false, 'observerPresent transitions back to false on clear');
+  assert.equal(cleared.showOnChart, false);
+  assert.equal(env.els.button.disabled, true);
+  assert.equal(env.els.passPlain.textContent, 'Flyover predictions appear once your location is set.');
+
+  // Dispatch locationchange on document to verify document listener works as well
+  env.doc.dispatchEvent({
+    type: 'locationchange',
+    detail: { lat: 48.137, lon: 11.575, elevation: 520 }
+  });
+
+  const afterDocEvent = fleetController.getState();
+  assert.equal(afterDocEvent.observerPresent, true, 'observerPresent transitions to true upon locationchange on document');
+  assert.equal(afterDocEvent.scanning, true);
+  await fleetController.refresh();
+  assert.ok(fleetController.getState().passCount > 0);
+
+  // Destroy cleans up listeners on both window and document
+  fleetController.destroy();
+  assert.equal((env.winListeners.get('locationchange') || []).length, 0, 'window locationchange listener removed on destroy');
+  assert.equal((env.docListeners.get('locationchange') || []).length, 0, 'document locationchange listener removed on destroy');
+});
+
+test('iss pass planner updates observerPresent and begins scan when locationchange fires on window or document', async () => {
+  const env = createPlannerEnvironment();
+  const satrec = createSatrec(ISS_LINE1, ISS_LINE2);
+  const scanStart = new Date(epochDate(satrec).getTime() + 3600000);
+  let viewedMs = scanStart.getTime();
+  const toggles = [];
+  const planner = createIssPassPlanner(env.doc, {
+    getSatrec: async () => satrec,
+    now: () => new Date(scanStart.getTime()),
+    getTime: () => new Date(viewedMs),
+    formatClock: () => '20:42',
+    rescanIntervalMs: 6 * 3600 * 1000,
+    onTrajectoryToggle: (payload) => toggles.push(payload)
+  });
+  assert.ok(planner);
+
+  assert.equal(planner.getState().observerPresent, false);
+  assert.equal((env.winListeners.get('locationchange') || []).length, 1, 'planner registers on window');
+  assert.equal((env.docListeners.get('locationchange') || []).length, 1, 'planner registers on document');
+
+  // Dispatch on window
+  env.win.dispatchEvent({
+    type: 'locationchange',
+    detail: { lat: 48.137, lon: 11.575, elevation: 520 }
+  });
+
+  assert.equal(planner.getState().observerPresent, true, 'planner observerPresent becomes true upon window locationchange');
+  assert.match(env.els.passPlain.textContent, /Scanning the next 48 hours/);
+  await planner.refresh();
+  assert.ok(planner.getState().passCount > 0);
+  assert.equal(env.els.showPass.disabled, false);
+
+  // Destroy cleans up both
+  planner.destroy();
+  assert.equal((env.winListeners.get('locationchange') || []).length, 0, 'window listener removed on destroy');
+  assert.equal((env.docListeners.get('locationchange') || []).length, 0, 'document listener removed on destroy');
 });

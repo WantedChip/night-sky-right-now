@@ -199,8 +199,21 @@ export function initLocationUI(doc = document) {
     if (clearBtn) clearBtn.hidden = !visible;
   }
 
+  const win = doc?.defaultView || (typeof window !== "undefined" ? window : null);
+
   function dispatchLocationChange(detail) {
-    window.dispatchEvent(new CustomEvent("locationchange", { detail }));
+    const createEvent = () =>
+      typeof CustomEvent === "function"
+        ? new CustomEvent("locationchange", { detail })
+        : { type: "locationchange", detail };
+    if (win && typeof win.dispatchEvent === "function") {
+      win.dispatchEvent(createEvent());
+    } else if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+      window.dispatchEvent(createEvent());
+    }
+    if (doc && doc !== win && typeof doc.dispatchEvent === "function") {
+      doc.dispatchEvent(createEvent());
+    }
   }
 
   function persistAndApply(record) {
