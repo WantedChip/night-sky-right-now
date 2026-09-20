@@ -2,6 +2,14 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8">
+  <script>
+    try {
+      if (localStorage.getItem('nightsky_scotopic') === 'true') {
+        document.documentElement.classList.add('scotopic-mode');
+        document.documentElement.setAttribute('data-theme', 'scotopic');
+      }
+    } catch (e) {}
+  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Night Sky Right Now — a live stargazing instrument HUD with sky chart, sun and moon phases, ISS tracker, space weather, sky clarity and meteor shower countdowns.">
   <meta name="color-scheme" content="dark">

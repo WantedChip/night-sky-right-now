@@ -30,6 +30,10 @@ import {
   alphaHeadingToFacingBearing,
   createOrientationController
 } from "./lib/orientation.js";
+import {
+  clearScotopicPreference,
+  applyScotopicMode
+} from "./lib/scotopic.js";
 
 const REFRESH_INTERVAL_MS = 30000;
 const MINUTE_MS = 60000;
@@ -1642,6 +1646,7 @@ export const CLEAR_DATA_BUTTON_ID = "clear-data-btn";
 
 export function clearAllSavedData(storage, win) {
   try {
+    clearScotopicPreference(storage);
     if (storage && typeof storage.clear === "function") {
       storage.clear();
     } else if (storage && typeof storage.removeItem === "function") {
@@ -1720,6 +1725,7 @@ export function initScotopicToggle(doc = document, win = doc ? doc.defaultView :
   function apply(value, persist) {
     active = Boolean(value);
     doc.body.classList.toggle(SCOTOPIC_MODE_CLASS, active);
+    applyScotopicMode(doc, active);
     render();
     if (persist) writeScotopicPreference(storage, active);
   }

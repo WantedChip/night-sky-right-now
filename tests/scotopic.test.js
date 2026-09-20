@@ -19,8 +19,24 @@ const appUrl = pathToFileURL(path.join(publicDir, "app.js")).href;
 const {
   readScotopicPreference,
   writeScotopicPreference,
-  initScotopicToggle
+  initScotopicToggle,
+  clearAllSavedData
 } = await import(appUrl);
+
+const scotopicLibUrl = pathToFileURL(path.join(publicDir, "lib", "scotopic.js")).href;
+const {
+  SCOTOPIC_STORAGE_KEY: LIB_SCOTOPIC_STORAGE_KEY,
+  SCOTOPIC_MODE_CLASS: LIB_SCOTOPIC_MODE_CLASS,
+  SCOTOPIC_THEME_ATTR,
+  SCOTOPIC_THEME_VALUE,
+  DEFAULT_THEME_VALUE,
+  readScotopicPreference: libReadScotopicPreference,
+  writeScotopicPreference: libWriteScotopicPreference,
+  clearScotopicPreference: libClearScotopicPreference,
+  applyScotopicMode,
+  syncScotopicPreference,
+  createScotopicController
+} = await import(scotopicLibUrl);
 
 const stylesCss = fs.readFileSync(path.join(publicDir, "styles.css"), "utf8");
 const indexHtml = fs.readFileSync(path.join(publicDir, "index.html"), "utf8");
@@ -322,6 +338,8 @@ describe("app.js scotopic persistence helpers", () => {
 
 function createToggleHarness({ storedValue = null } = {}) {
   const classes = new Set();
+  const htmlClasses = new Set();
+  const htmlAttributes = new Map([["data-theme", "dark"]]);
   const attributes = new Map([["aria-pressed", "false"]]);
   const buttonToggles = [];
   const listeners = new Map();
@@ -357,6 +375,23 @@ function createToggleHarness({ storedValue = null } = {}) {
     }
   };
   const doc = {
+    documentElement: {
+      classList: {
+        toggle(name, force) {
+          if (force === undefined) {
+            if (htmlClasses.has(name)) htmlClasses.delete(name);
+            else htmlClasses.add(name);
+          } else if (force) htmlClasses.add(name);
+          else htmlClasses.delete(name);
+        },
+        add(name) { htmlClasses.add(name); },
+        remove(name) { htmlClasses.delete(name); },
+        contains: (name) => htmlClasses.has(name)
+      },
+      getAttribute: (name) => (htmlAttributes.has(name) ? htmlAttributes.get(name) : null),
+      setAttribute: (name, value) => htmlAttributes.set(name, String(value)),
+      removeAttribute: (name) => htmlAttributes.delete(name)
+    },
     body: {
       classList: {
         toggle(name, force) {
@@ -369,7 +404,7 @@ function createToggleHarness({ storedValue = null } = {}) {
     getElementById: (id) => (id === "scotopic-toggle" ? button : null)
   };
   const storage = createStorageStub(storedValue === null ? {} : { nightsky_scotopic: storedValue });
-  return { button, doc, storage, classes, buttonToggles };
+  return { button, doc, storage, classes, htmlClasses, htmlAttributes, buttonToggles };
 }
 
 describe("initScotopicToggle controller", () => {
@@ -499,3 +534,389 @@ describe("index.html scotopic shell wiring", () => {
     assert.match(appSource, /classList\.toggle\(SCOTOPIC_MODE_CLASS/);
   });
 });
+
+describe("public/lib/scotopic.js persistence and DOM module", () => {
+  it("exports phase-mandated storage key, token and theme constants", () => {
+    assert.equal(LIB_SCOTOPIC_STORAGE_KEY, "nightsky_scotopic");
+    assert.equal(LIB_SCOTOPIC_MODE_CLASS, "scotopic-mode");
+    assert.equal(SCOTOPIC_THEME_ATTR, "data-theme");
+    assert.equal(SCOTOPIC_THEME_VALUE, "scotopic");
+    assert.equal(DEFAULT_THEME_VALUE, "dark");
+  });
+
+  it("readScotopicPreference correctly evaluates storage keys and error states", () => {
+    assert.equal(libReadScotopicPreference(createStorageStub()), false);
+    assert.equal(libReadScotopicPreference(createStorageStub({ nightsky_scotopic: "true" })), true);
+    assert.equal(libReadScotopicPreference(createStorageStub({ nightsky_scotopic: "false" })), false);
+    assert.equal(libReadScotopicPreference(createStorageStub({ nightsky_scotopic: "1" })), false);
+    assert.equal(libReadScotopicPreference(createStorageStub({ nightsky_scotopic: "" })), false);
+    assert.equal(libReadScotopicPreference(null), false);
+    assert.equal(libReadScotopicPreference(undefined), false);
+
+    const throwingStorage = {
+      getItem() {
+        throw new Error("SecurityError: localStorage is disabled");
+      }
+    };
+    assert.equal(libReadScotopicPreference(throwingStorage), false);
+  });
+
+  it("writeScotopicPreference persists canonical strings and handles failures gracefully", () => {
+    const storage = createStorageStub();
+    libWriteScotopicPreference(storage, true);
+    assert.equal(storage.getItem("nightsky_scotopic"), "true");
+    libWriteScotopicPreference(storage, false);
+    assert.equal(storage.getItem("nightsky_scotopic"), "false");
+
+    const throwingStorage = {
+      setItem() {
+        throw new Error("QuotaExceededError");
+      }
+    };
+    assert.doesNotThrow(() => libWriteScotopicPreference(throwingStorage, true));
+    assert.doesNotThrow(() => libWriteScotopicPreference(null, true));
+  });
+
+  it("clearScotopicPreference purges storage key without throwing", () => {
+    const storage = createStorageStub({ nightsky_scotopic: "true", other_key: "value" });
+    const result = libClearScotopicPreference(storage);
+    assert.equal(result, true);
+    assert.equal(storage.getItem("nightsky_scotopic"), null);
+    assert.equal(storage.getItem("other_key"), "value");
+
+    const throwingStorage = {
+      removeItem() {
+        throw new Error("SecurityError");
+      }
+    };
+    assert.equal(libClearScotopicPreference(throwingStorage), false);
+    assert.equal(libClearScotopicPreference(null), false);
+  });
+
+  it("applyScotopicMode synchronizes documentElement and body classes and data-theme", () => {
+    const htmlClasses = new Set();
+    const htmlAttrs = new Map([["data-theme", "dark"]]);
+    const bodyClasses = new Set();
+
+    const mockDoc = {
+      documentElement: {
+        classList: {
+          toggle: (cls, force) => (force ? htmlClasses.add(cls) : htmlClasses.delete(cls))
+        },
+        setAttribute: (name, val) => htmlAttrs.set(name, String(val))
+      },
+      body: {
+        classList: {
+          toggle: (cls, force) => (force ? bodyClasses.add(cls) : bodyClasses.delete(cls))
+        }
+      }
+    };
+
+    applyScotopicMode(mockDoc, true);
+    assert.equal(htmlClasses.has("scotopic-mode"), true);
+    assert.equal(bodyClasses.has("scotopic-mode"), true);
+    assert.equal(htmlAttrs.get("data-theme"), "scotopic");
+
+    applyScotopicMode(mockDoc, false);
+    assert.equal(htmlClasses.has("scotopic-mode"), false);
+    assert.equal(bodyClasses.has("scotopic-mode"), false);
+    assert.equal(htmlAttrs.get("data-theme"), "dark");
+
+    // Null safety
+    assert.doesNotThrow(() => applyScotopicMode(null, true));
+    assert.doesNotThrow(() => applyScotopicMode({}, true));
+    assert.doesNotThrow(() => applyScotopicMode({ documentElement: null, body: null }, true));
+  });
+
+  it("syncScotopicPreference reads storage and drives DOM synchronization", () => {
+    const htmlClasses = new Set();
+    const htmlAttrs = new Map();
+    const bodyClasses = new Set();
+    const mockDoc = {
+      documentElement: {
+        classList: {
+          toggle: (cls, force) => (force ? htmlClasses.add(cls) : htmlClasses.delete(cls))
+        },
+        setAttribute: (name, val) => htmlAttrs.set(name, String(val))
+      },
+      body: {
+        classList: {
+          toggle: (cls, force) => (force ? bodyClasses.add(cls) : bodyClasses.delete(cls))
+        }
+      }
+    };
+
+    const activeStorage = createStorageStub({ nightsky_scotopic: "true" });
+    const isActive = syncScotopicPreference(mockDoc, activeStorage);
+    assert.equal(isActive, true);
+    assert.equal(htmlClasses.has("scotopic-mode"), true);
+    assert.equal(bodyClasses.has("scotopic-mode"), true);
+    assert.equal(htmlAttrs.get("data-theme"), "scotopic");
+
+    const inactiveStorage = createStorageStub();
+    const isInactive = syncScotopicPreference(mockDoc, inactiveStorage);
+    assert.equal(isInactive, false);
+    assert.equal(htmlClasses.has("scotopic-mode"), false);
+    assert.equal(bodyClasses.has("scotopic-mode"), false);
+    assert.equal(htmlAttrs.get("data-theme"), "dark");
+  });
+
+  it("createScotopicController manages lifecycle, user toggles and cleanup", () => {
+    const harness = createToggleHarness({ storedValue: "true" });
+    const controller = createScotopicController(harness.doc, {}, { storage: harness.storage });
+
+    assert.ok(controller);
+    assert.equal(controller.isActive, true);
+    assert.equal(harness.classes.has("scotopic-mode"), true);
+    assert.equal(harness.htmlClasses.has("scotopic-mode"), true);
+    assert.equal(harness.htmlAttributes.get("data-theme"), "scotopic");
+
+    harness.button.click();
+    assert.equal(controller.isActive, false);
+    assert.equal(harness.classes.has("scotopic-mode"), false);
+    assert.equal(harness.htmlClasses.has("scotopic-mode"), false);
+    assert.equal(harness.htmlAttributes.get("data-theme"), "dark");
+    assert.equal(harness.storage.getItem("nightsky_scotopic"), "false");
+
+    controller.set(true);
+    assert.equal(controller.isActive, true);
+    assert.equal(harness.classes.has("scotopic-mode"), true);
+    assert.equal(harness.htmlClasses.has("scotopic-mode"), true);
+    assert.equal(harness.htmlAttributes.get("data-theme"), "scotopic");
+
+    controller.dispose();
+    assert.equal(harness.classes.has("scotopic-mode"), false);
+    assert.equal(harness.htmlClasses.has("scotopic-mode"), false);
+    assert.equal(harness.htmlAttributes.get("data-theme"), "dark");
+    assert.equal(harness.button.disabled, true);
+  });
+});
+
+describe("anti-glare boot script in public/index.html", () => {
+  it("contains the inline anti-glare script before stylesheets and body in <head>", () => {
+    const headMatch = indexHtml.match(/<head>([\s\S]*?)<\/head>/i);
+    assert.ok(headMatch, "index.html must have a <head> section");
+    const headContent = headMatch[1];
+
+    const scriptMatch = headContent.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(scriptMatch, "head must contain an inline anti-glare script");
+    const scriptCode = scriptMatch[1];
+
+    assert.match(scriptCode, /localStorage\.getItem\(['"]nightsky_scotopic['"]\)\s*===\s*['"]true['"]/);
+    assert.match(scriptCode, /document\.documentElement\.classList\.add\(['"]scotopic-mode['"]\)/);
+    assert.match(scriptCode, /document\.documentElement\.setAttribute\(['"]data-theme['"],\s*['"]scotopic['"]\)/);
+    assert.match(scriptCode, /try\s*\{[\s\S]*?\}\s*catch\s*\(e?\)\s*\{\}/);
+
+    const scriptIndex = headContent.indexOf("<script>");
+    const stylesheetIndex = headContent.indexOf('<link rel="stylesheet"');
+    assert.ok(stylesheetIndex > scriptIndex, "anti-glare script must precede stylesheet link to prevent FOUT");
+  });
+
+  it("immediately marks documentElement as scotopic when nightsky_scotopic is true", () => {
+    const headMatch = indexHtml.match(/<head>([\s\S]*?)<\/head>/i);
+    const scriptCode = headMatch[1].match(/<script>([\s\S]*?)<\/script>/)[1];
+
+    const htmlClasses = new Set();
+    const htmlAttrs = new Map([["data-theme", "dark"]]);
+    const mockDocument = {
+      documentElement: {
+        classList: {
+          add: (cls) => htmlClasses.add(cls),
+          contains: (cls) => htmlClasses.has(cls)
+        },
+        setAttribute: (name, val) => htmlAttrs.set(name, String(val)),
+        getAttribute: (name) => htmlAttrs.get(name) || null
+      }
+    };
+    const mockStorage = createStorageStub({ nightsky_scotopic: "true" });
+
+    const runner = new Function("document", "localStorage", scriptCode);
+    runner(mockDocument, mockStorage);
+
+    assert.equal(htmlClasses.has("scotopic-mode"), true, "documentElement must gain scotopic-mode immediately");
+    assert.equal(htmlAttrs.get("data-theme"), "scotopic", "documentElement data-theme must be scotopic");
+  });
+
+  it("leaves documentElement in dark obsidian theme when nightsky_scotopic is false or absent", () => {
+    const headMatch = indexHtml.match(/<head>([\s\S]*?)<\/head>/i);
+    const scriptCode = headMatch[1].match(/<script>([\s\S]*?)<\/script>/)[1];
+
+    for (const stored of [null, "false", "0", ""]) {
+      const htmlClasses = new Set();
+      const htmlAttrs = new Map([["data-theme", "dark"]]);
+      const mockDocument = {
+        documentElement: {
+          classList: {
+            add: (cls) => htmlClasses.add(cls),
+            contains: (cls) => htmlClasses.has(cls)
+          },
+          setAttribute: (name, val) => htmlAttrs.set(name, String(val)),
+          getAttribute: (name) => htmlAttrs.get(name) || null
+        }
+      };
+      const mockStorage = createStorageStub(stored !== null ? { nightsky_scotopic: stored } : {});
+
+      const runner = new Function("document", "localStorage", scriptCode);
+      runner(mockDocument, mockStorage);
+
+      assert.equal(htmlClasses.has("scotopic-mode"), false);
+      assert.equal(htmlAttrs.get("data-theme"), "dark");
+    }
+  });
+
+  it("survives throwing localStorage (SecurityError / private browsing) without uncaught exceptions", () => {
+    const headMatch = indexHtml.match(/<head>([\s\S]*?)<\/head>/i);
+    const scriptCode = headMatch[1].match(/<script>([\s\S]*?)<\/script>/)[1];
+
+    const mockDocument = {
+      documentElement: {
+        classList: { add: () => {} },
+        setAttribute: () => {}
+      }
+    };
+    const throwingStorage = {
+      getItem() {
+        throw new Error("SecurityError: Access to localStorage is denied");
+      }
+    };
+
+    const runner = new Function("document", "localStorage", scriptCode);
+    assert.doesNotThrow(() => runner(mockDocument, throwingStorage));
+  });
+});
+
+describe("scotopic toggle dual-DOM synchronization (html + body)", () => {
+  it("boots into persisted mode synchronizing both html and body elements", () => {
+    const harness = createToggleHarness({ storedValue: "true" });
+    const controller = initScotopicToggle(harness.doc, {}, { storage: harness.storage });
+
+    assert.ok(controller);
+    assert.equal(controller.isActive, true);
+    assert.equal(harness.classes.has("scotopic-mode"), true, "body must receive scotopic-mode");
+    assert.equal(harness.htmlClasses.has("scotopic-mode"), true, "documentElement must receive scotopic-mode");
+    assert.equal(harness.htmlAttributes.get("data-theme"), "scotopic", "documentElement data-theme must be scotopic");
+    assert.equal(harness.button.getAttribute("aria-pressed"), "true");
+  });
+
+  it("synchronizes documentElement and body on user click toggle on/off", () => {
+    const harness = createToggleHarness();
+    const controller = initScotopicToggle(harness.doc, {}, { storage: harness.storage });
+
+    assert.equal(controller.isActive, false);
+    assert.equal(harness.classes.has("scotopic-mode"), false);
+    assert.equal(harness.htmlClasses.has("scotopic-mode"), false);
+
+    // Toggle on
+    harness.button.click();
+    assert.equal(controller.isActive, true);
+    assert.equal(harness.classes.has("scotopic-mode"), true);
+    assert.equal(harness.htmlClasses.has("scotopic-mode"), true);
+    assert.equal(harness.htmlAttributes.get("data-theme"), "scotopic");
+    assert.equal(harness.storage.getItem("nightsky_scotopic"), "true");
+    assert.equal(harness.button.getAttribute("aria-pressed"), "true");
+
+    // Toggle off
+    harness.button.click();
+    assert.equal(controller.isActive, false);
+    assert.equal(harness.classes.has("scotopic-mode"), false);
+    assert.equal(harness.htmlClasses.has("scotopic-mode"), false);
+    assert.equal(harness.htmlAttributes.get("data-theme"), "dark");
+    assert.equal(harness.storage.getItem("nightsky_scotopic"), "false");
+    assert.equal(harness.button.getAttribute("aria-pressed"), "false");
+  });
+
+  it("synchronizes documentElement and body on programmatic controller.set()", () => {
+    const harness = createToggleHarness();
+    const controller = initScotopicToggle(harness.doc, {}, { storage: harness.storage });
+
+    controller.set(true);
+    assert.equal(harness.classes.has("scotopic-mode"), true);
+    assert.equal(harness.htmlClasses.has("scotopic-mode"), true);
+    assert.equal(harness.htmlAttributes.get("data-theme"), "scotopic");
+
+    controller.set(false);
+    assert.equal(harness.classes.has("scotopic-mode"), false);
+    assert.equal(harness.htmlClasses.has("scotopic-mode"), false);
+    assert.equal(harness.htmlAttributes.get("data-theme"), "dark");
+  });
+
+  it("resets documentElement to dark theme and cleans up classes on dispose", () => {
+    const harness = createToggleHarness({ storedValue: "true" });
+    const controller = initScotopicToggle(harness.doc, {}, { storage: harness.storage });
+
+    assert.equal(controller.isActive, true);
+    assert.equal(harness.htmlClasses.has("scotopic-mode"), true);
+
+    controller.dispose();
+    assert.equal(harness.classes.has("scotopic-mode"), false);
+    assert.equal(harness.htmlClasses.has("scotopic-mode"), false);
+    assert.equal(harness.htmlAttributes.get("data-theme"), "dark");
+    assert.equal(harness.button.disabled, true);
+  });
+});
+
+describe("data clearance integration with scotopic mode", () => {
+  it("clearAllSavedData purges nightsky_scotopic alongside observer coordinates and cache keys", () => {
+    const store = new Map([
+      ["nightsky_coords", JSON.stringify({ lat: 48.13, lon: 11.57 })],
+      ["nightsky_settings", JSON.stringify({ asterisms: true })],
+      ["nightsky_scotopic", "true"],
+      ["nightsky_weather_data", "cached-data"],
+      ["nightsky_aurora_data", "aurora-data"],
+      ["nightsky_tle_25544", "tle-data"]
+    ]);
+
+    const mockStorage = {
+      getItem(k) { return store.get(k) ?? null; },
+      setItem(k, v) { store.set(k, String(v)); },
+      removeItem(k) { store.delete(k); },
+      clear() { store.clear(); }
+    };
+
+    let reloaded = false;
+    const mockWin = {
+      location: {
+        reload() { reloaded = true; }
+      }
+    };
+
+    clearAllSavedData(mockStorage, mockWin);
+    assert.equal(mockStorage.getItem("nightsky_scotopic"), null, "scotopic key must be wiped");
+    assert.equal(readScotopicPreference(mockStorage), false, "preference must evaluate to false after wipe");
+    assert.equal(reloaded, true);
+  });
+
+  it("subsequent boot after data wipe starts in dark obsidian mode with no scotopic class", () => {
+    const headMatch = indexHtml.match(/<head>([\s\S]*?)<\/head>/i);
+    const scriptCode = headMatch[1].match(/<script>([\s\S]*?)<\/script>/)[1];
+
+    const clearedStorage = createStorageStub();
+    const htmlClasses = new Set();
+    const htmlAttrs = new Map([["data-theme", "dark"]]);
+    const mockDocument = {
+      documentElement: {
+        classList: {
+          add: (cls) => htmlClasses.add(cls),
+          contains: (cls) => htmlClasses.has(cls)
+        },
+        setAttribute: (name, val) => htmlAttrs.set(name, String(val)),
+        getAttribute: (name) => htmlAttrs.get(name) || null
+      }
+    };
+
+    // Execute the head boot script
+    const runner = new Function("document", "localStorage", scriptCode);
+    runner(mockDocument, clearedStorage);
+
+    assert.equal(htmlClasses.has("scotopic-mode"), false, "documentElement must NOT have scotopic-mode");
+    assert.equal(htmlAttrs.get("data-theme"), "dark", "documentElement data-theme must remain dark");
+
+    // Initialize toggle controller
+    const harness = createToggleHarness();
+    const controller = initScotopicToggle(harness.doc, {}, { storage: clearedStorage });
+    assert.equal(controller.isActive, false);
+    assert.equal(harness.classes.has("scotopic-mode"), false);
+    assert.equal(harness.htmlClasses.has("scotopic-mode"), false);
+  });
+});
+

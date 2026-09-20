@@ -109,6 +109,9 @@
   color-scheme: dark;
 }
 
+html.scotopic-mode,
+html[data-theme="scotopic"],
+:root[data-theme="scotopic"],
 body.scotopic-mode {
   --color-bg-void: #120404;
   --color-bg-base: #160505;
@@ -172,6 +175,13 @@ body.scotopic-mode .drawer-backdrop {
 
 html {
   -webkit-text-size-adjust: 100%;
+  background-color: var(--color-bg-base);
+}
+
+html.scotopic-mode,
+html[data-theme="scotopic"] {
+  background-color: var(--color-bg-base);
+  transition: none !important;
 }
 
 body {

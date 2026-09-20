@@ -40,7 +40,8 @@ export const REQUIRED_ASSETS = [
   "/lib/skyclarity.js",
   "/lib/stargazescore.js",
   "/lib/timecontrol.js",
-  "/lib/orientation.js"
+  "/lib/orientation.js",
+  "/lib/scotopic.js"
 ];
 
 export const OPTIONAL_ASSETS = ["/privacy.html", "/terms.html"];
