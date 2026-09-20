@@ -1091,6 +1091,8 @@ function createSkyViewController(doc, options = {}) {
   }
 
   const targetHooks = {
+    statusBadge: byId("skyview-status") || byId("sky-status-tag"),
+    isSimulating: typeof isFrozen === "function" ? isFrozen : false,
     onTargetSelect(detail) {
       timeZone = resolveTimeZone(locationRecord?.timezone) || timeZone;
       highlightListRow(detail.kind === "body" ? detail.name : null);
@@ -1855,6 +1857,9 @@ export function initApp(doc = document, options = {}) {
     onAnnounce: (message) => announceToRegion(doc, win, message),
     ...((opts.timeControl && typeof opts.timeControl === "object") ? opts.timeControl : {})
   });
+  if (timeControl && sky && typeof sky.setSimulating === "function") {
+    sky.setSimulating(Boolean(timeControl.isSimulating()));
+  }
   const orientation = bootstrapOrientation(doc, sky);
   if (sky && typeof sky.setOnCompassExit === "function") {
     sky.setOnCompassExit(() => {
@@ -1898,7 +1903,12 @@ export function initApp(doc = document, options = {}) {
         Number.isFinite(detail.targetTime.getTime())
         ? detail.targetTime
         : getTime();
-      if (sky) sky.applyTimeChange(moment);
+      if (sky) {
+        if (typeof sky.setSimulating === "function") {
+          sky.setSimulating(Boolean(detail.simulated));
+        }
+        sky.applyTimeChange(moment);
+      }
       if (dashboard) dashboard.update(moment);
       if (skyClarity) skyClarity.applyTimeChange(moment);
       if (stargazeScore) stargazeScore.applyTimeChange(moment);

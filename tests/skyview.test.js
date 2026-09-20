@@ -8,7 +8,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const skyviewUrl = pathToFileURL(path.join(ROOT, 'public', 'lib', 'skyview.js')).href;
 const vendorUrl = pathToFileURL(path.join(ROOT, 'public', 'lib', 'vendor', 'astronomy-engine.js')).href;
 
-const { normalizeBearing, projectHorizontal, starRadius, starAlpha, equatorialToHorizontal, illuminatedFraction, brightLimbUnitVector, linkConstellationStars, createSkyView, springEase, pickTapTarget, pickTargetLock, angularSeparationDeg, composeTargetLockTag, validateCompassPose, validateRadiantMarker, validatePassTrack, TAP_PROXIMITY_RADIUS_PX, TOUCH_SLOP_PX, RETICLE_ANIMATION_MS, TARGET_LOCK_RADIUS_DEG }
+const { normalizeBearing, projectHorizontal, starRadius, starAlpha, equatorialToHorizontal, illuminatedFraction, brightLimbUnitVector, linkConstellationStars, createSkyView, springEase, pickTapTarget, pickTargetLock, angularSeparationDeg, composeTargetLockTag, validateCompassPose, validateRadiantMarker, validatePassTrack, SKYVIEW_STATUS, TAP_PROXIMITY_RADIUS_PX, TOUCH_SLOP_PX, RETICLE_ANIMATION_MS, TARGET_LOCK_RADIUS_DEG }
   = await import(skyviewUrl);
 const { Observer, MakeTime, VectorFromSphere, Rotation_EQJ_HOR, RotateVector, HorizonFromVector }
   = await import(vendorUrl);
@@ -607,7 +607,14 @@ describe('standby planisphere and constellation layer guard', () => {
       save: () => {},
       restore: () => {},
       clip: () => {},
-      createRadialGradient: () => ({ addColorStop: () => {} })
+      createRadialGradient: () => ({ addColorStop: () => {} }),
+      translate: () => {},
+      rotate: () => {},
+      closePath: () => {},
+      fillRect: () => {},
+      setLineDash: () => {},
+      measureText: () => ({ width: 0 }),
+      ellipse: () => {}
     };
 
     const canvas = {
@@ -696,6 +703,514 @@ describe('standby planisphere and constellation layer guard', () => {
       sky.destroy();
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+describe('responsive desktop HUD and dynamic instrument status badge (v1.2.2)', () => {
+  function createHarnessWithBadge() {
+    let textsDrawn = [];
+    const docListeners = new Map();
+    const winListeners = new Map();
+
+    const badgeEl = {
+      id: 'skyview-status',
+      textContent: '[ STANDBY ]',
+      className: 'hud-tag pass-badge is-standby',
+      dataset: { status: 'standby' }
+    };
+
+    const doc = {
+      hidden: false,
+      fonts: { ready: Promise.resolve() },
+      getElementById: (id) => {
+        if (id === 'skyview-status' || id === 'sky-status-tag') return badgeEl;
+        return null;
+      },
+      addEventListener: (t, fn) => {
+        if (!docListeners.has(t)) docListeners.set(t, new Set());
+        docListeners.get(t).add(fn);
+      },
+      removeEventListener: (t, fn) => {
+        docListeners.get(t)?.delete(fn);
+      }
+    };
+
+    const win = {
+      requestAnimationFrame: (cb) => {
+        setTimeout(cb, 0);
+        return 1;
+      },
+      cancelAnimationFrame: () => {},
+      getComputedStyle: () => ({ getPropertyValue: () => '#ffffff' }),
+      performance: { now: () => Date.now() },
+      devicePixelRatio: 1,
+      addEventListener: (t, fn) => {
+        if (!winListeners.has(t)) winListeners.set(t, new Set());
+        winListeners.get(t).add(fn);
+      },
+      removeEventListener: (t, fn) => {
+        winListeners.get(t)?.delete(fn);
+      }
+    };
+    doc.defaultView = win;
+
+    const ctx = {
+      setTransform: () => {},
+      clearRect: () => {},
+      beginPath: () => {},
+      arc: () => {},
+      fill: () => {},
+      stroke: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      fillText: (text) => { textsDrawn.push(text); },
+      strokeText: () => {},
+      save: () => {},
+      restore: () => {},
+      clip: () => {},
+      createRadialGradient: () => ({ addColorStop: () => {} })
+    };
+
+    const canvas = {
+      ownerDocument: doc,
+      parentElement: { clientWidth: 400, clientHeight: 400 },
+      clientWidth: 400,
+      clientHeight: 400,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 400 }),
+      getContext: () => ctx,
+      classList: { add: () => {}, remove: () => {}, toggle: () => {} },
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+
+    return { canvas, badgeEl, doc, win };
+  }
+
+  it('exports SKYVIEW_STATUS constants matching the design system copy', () => {
+    assert.deepEqual(SKYVIEW_STATUS, {
+      STANDBY: '[ STANDBY ]',
+      LIVE: '[ LIVE ]',
+      SIMULATING: '[ SIMULATING ]',
+      SENSOR_COMPASS: '[ SENSOR COMPASS ]'
+    });
+  });
+
+  it('transitions badge text dynamically through standby, live, simulating, and sensor compass', () => {
+    const { canvas, badgeEl } = createHarnessWithBadge();
+    const sky = createSkyView(canvas);
+
+    // 1. Initial standby state prior to observer
+    assert.equal(sky.getStatusBadge(), '[ STANDBY ]');
+    assert.equal(badgeEl.textContent, '[ STANDBY ]');
+    assert.equal(badgeEl.dataset.status, 'standby');
+    assert.ok(badgeEl.className.includes('is-standby'));
+
+    // 2. Observer set -> live tracking
+    sky.setObserver(new Observer(48.1374, 11.5755, 520));
+    assert.equal(sky.getStatusBadge(), '[ LIVE ]');
+    assert.equal(badgeEl.textContent, '[ LIVE ]');
+    assert.equal(badgeEl.dataset.status, 'live');
+    assert.ok(badgeEl.className.includes('is-live'));
+
+    // 3. Time offset / simulation active
+    sky.setSimulating(true);
+    assert.equal(sky.getStatusBadge(), '[ SIMULATING ]');
+    assert.equal(badgeEl.textContent, '[ SIMULATING ]');
+    assert.equal(badgeEl.dataset.status, 'simulating');
+    assert.ok(badgeEl.className.includes('is-simulating'));
+
+    // 4. Reset simulation -> back to live
+    sky.setSimulating(false);
+    assert.equal(sky.getStatusBadge(), '[ LIVE ]');
+    assert.equal(badgeEl.textContent, '[ LIVE ]');
+    assert.equal(badgeEl.dataset.status, 'live');
+
+    // 5. Look Up / Device orientation active -> sensor compass
+    sky.setCompassPose({ pitchDeg: 35, rollDeg: 0 });
+    assert.equal(sky.getStatusBadge(), '[ SENSOR COMPASS ]');
+    assert.equal(badgeEl.textContent, '[ SENSOR COMPASS ]');
+    assert.equal(badgeEl.dataset.status, 'sensor-compass');
+    assert.ok(badgeEl.className.includes('is-sensor-compass'));
+
+    // 6. Compass exit while simulating -> returns to simulating
+    sky.setSimulating(true);
+    // While compass is active, it remains sensor compass
+    assert.equal(sky.getStatusBadge(), '[ SENSOR COMPASS ]');
+    // Exit compass
+    sky.setCompassPose(null);
+    assert.equal(sky.getStatusBadge(), '[ SIMULATING ]');
+    assert.equal(badgeEl.textContent, '[ SIMULATING ]');
+
+    // 7. Clear simulation -> returns to live
+    sky.setSimulating(false);
+    assert.equal(sky.getStatusBadge(), '[ LIVE ]');
+
+    // 8. Clear observer -> returns to standby
+    sky.setObserver(null);
+    assert.equal(sky.getStatusBadge(), '[ STANDBY ]');
+    assert.equal(badgeEl.textContent, '[ STANDBY ]');
+    assert.equal(badgeEl.dataset.status, 'standby');
+
+    sky.destroy();
+  });
+
+  it('accepts custom status updates via updateStatusBadge and notifies onStatusChange hook', () => {
+    const { canvas, badgeEl } = createHarnessWithBadge();
+    const transitions = [];
+    const sky = createSkyView(canvas, {
+      statusBadge: badgeEl,
+      onStatusChange: (text, code) => {
+        transitions.push({ text, code });
+      }
+    });
+
+    assert.equal(transitions.length, 1);
+    assert.equal(transitions[0].text, '[ STANDBY ]');
+
+    sky.updateStatusBadge('[ LIVE ]');
+    assert.equal(sky.getStatusBadge(), '[ LIVE ]');
+    assert.equal(badgeEl.textContent, '[ LIVE ]');
+
+    sky.updateStatusBadge('simulating');
+    assert.equal(sky.getStatusBadge(), '[ SIMULATING ]');
+
+    sky.updateStatusBadge('sensor compass');
+    assert.equal(sky.getStatusBadge(), '[ SENSOR COMPASS ]');
+
+    sky.destroy();
+  });
+
+  it('supports fallback hook sky-status-tag when skyview-status is absent', () => {
+    const legacyBadge = {
+      id: 'sky-status-tag',
+      textContent: '[ Standby ]',
+      className: 'hud-tag',
+      dataset: {}
+    };
+
+    const doc = {
+      hidden: false,
+      fonts: { ready: Promise.resolve() },
+      getElementById: (id) => (id === 'sky-status-tag' ? legacyBadge : null),
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+
+    const win = {
+      requestAnimationFrame: (cb) => { setTimeout(cb, 0); return 1; },
+      cancelAnimationFrame: () => {},
+      getComputedStyle: () => ({ getPropertyValue: () => '#ffffff' }),
+      performance: { now: () => Date.now() },
+      devicePixelRatio: 1,
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+    doc.defaultView = win;
+
+    const canvas = {
+      ownerDocument: doc,
+      parentElement: { clientWidth: 400, clientHeight: 400 },
+      clientWidth: 400,
+      clientHeight: 400,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 400 }),
+      getContext: () => ({
+        setTransform: () => {},
+        clearRect: () => {},
+        beginPath: () => {},
+        arc: () => {},
+        fill: () => {},
+        stroke: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        fillText: () => {},
+        strokeText: () => {},
+        save: () => {},
+        restore: () => {},
+        clip: () => {},
+        createRadialGradient: () => ({ addColorStop: () => {} })
+      }),
+      classList: { add: () => {}, remove: () => {}, toggle: () => {} },
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+
+    const sky = createSkyView(canvas);
+    assert.equal(legacyBadge.textContent, '[ STANDBY ]');
+
+    sky.setObserver(new Observer(48.1374, 11.5755, 520));
+    assert.equal(legacyBadge.textContent, '[ LIVE ]');
+
+    sky.destroy();
+  });
+
+  it('styles.css configures desktop sticky HUD rules for .skyview-column and max-height for .skyview-frame', () => {
+    const css = fs.readFileSync(path.join(ROOT, 'public', 'styles.css'), 'utf8');
+
+    // Desktop sticky column rules per v1.2.2 step 1
+    const desktopMediaMatch = css.match(/@media\s*\(min-width:\s*1024px\)\s*\{([\s\S]*?)\n\}/);
+    assert.ok(desktopMediaMatch, '@media (min-width: 1024px) block must exist in styles.css');
+    const desktopBlock = desktopMediaMatch[1];
+
+    assert.match(
+      desktopBlock,
+      /\.skyview-column\s*\{[\s\S]*?position:\s*sticky;[\s\S]*?top:\s*calc\(var\(--header-height,\s*64px\)\s*\+\s*var\(--space-4\)\);[\s\S]*?align-self:\s*start;/
+    );
+
+    assert.match(
+      desktopBlock,
+      /\.skyview-frame\s*\{[\s\S]*?max-height:\s*calc\(100vh\s*-\s*120px\);/
+    );
+
+    // Instrument badge state styling variants
+    assert.match(css, /\.pass-badge\.is-live\s*\{[\s\S]*?var\(--color-aurora-green\)/);
+    assert.match(css, /\.pass-badge\.is-simulating\s*\{[\s\S]*?var\(--color-celestial-amber\)/);
+    assert.match(css, /\.pass-badge\.is-sensor-compass\s*\{[\s\S]*?var\(--color-aurora-cyan\)/);
+    assert.match(css, /\.pass-badge\.is-standby\s*\{[\s\S]*?var\(--color-text-muted\)/);
+  });
+
+  it('index.html provides semantic skyview-column container and #skyview-status badge', () => {
+    const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+
+    assert.match(
+      html,
+      /<section\s+id="sky-view-container"\s+class="[^"]*\bskyview-column\b[^"]*"/,
+      'sky-view-container must include skyview-column class'
+    );
+
+    assert.match(
+      html,
+      /<span\s+class="[^"]*\bhud-tag\b[^"]*"\s+id="skyview-status"[^>]*>\[\s*STANDBY\s*\]<\/span>/,
+      'skyview-status badge element must exist with initial [ STANDBY ] text'
+    );
+  });
+
+  it('end-to-end integration via app.js updates skyview-status across location and time simulation changes', async () => {
+    const { initApp } = await import(pathToFileURL(path.join(ROOT, 'public', 'app.js')).href);
+
+    const docListeners = new Map();
+    const winListeners = new Map();
+    let nextTimerId = 1;
+
+    class MockCustomEvent {
+      constructor(type, init = {}) {
+        this.type = type;
+        this.detail = init.detail;
+      }
+    }
+
+    const storageMap = new Map();
+    const win = {
+      addEventListener(type, fn) {
+        if (!winListeners.has(type)) winListeners.set(type, new Set());
+        winListeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        winListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent(event) {
+        const set = winListeners.get(event.type);
+        if (set) {
+          for (const fn of [...set]) fn(event);
+        }
+        return true;
+      },
+      setInterval(fn, ms) {
+        return nextTimerId++;
+      },
+      clearInterval(id) {},
+      setTimeout(fn, ms) {
+        return nextTimerId++;
+      },
+      clearTimeout(id) {},
+      requestAnimationFrame(fn) {
+        return nextTimerId++;
+      },
+      cancelAnimationFrame(id) {},
+      localStorage: {
+        getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => storageMap.set(k, String(v)),
+        removeItem: (k) => storageMap.delete(k),
+        clear: () => storageMap.clear()
+      },
+      CustomEvent: MockCustomEvent,
+      devicePixelRatio: 1,
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      ResizeObserver: class {
+        observe() {}
+        disconnect() {}
+      },
+      MutationObserver: class {
+        observe() {}
+        disconnect() {}
+      },
+      navigator: { onLine: true },
+      HTMLElement: class {}
+    };
+
+    const indexHtml = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+    const idMatches = [...indexHtml.matchAll(/id="([^"]+)"/g)].map((m) => m[1]);
+    const elements = new Map();
+
+    function createMockEl(id, tag = 'div') {
+      const classes = new Set();
+      const attrs = new Map();
+      const listeners = new Map();
+      const children = [];
+      const el = {
+        id,
+        tagName: tag.toUpperCase(),
+        textContent: id === 'skyview-status' ? '[ STANDBY ]' : '',
+        value: '0',
+        disabled: false,
+        hidden: false,
+        dataset: {},
+        style: {},
+        ownerDocument: null,
+        parentElement: null,
+        children,
+        classList: {
+          add: (...c) => c.forEach((cls) => classes.add(cls)),
+          remove: (...c) => c.forEach((cls) => classes.delete(cls)),
+          toggle: (c, force) => {
+            const next = force !== undefined ? Boolean(force) : !classes.has(c);
+            if (next) classes.add(c);
+            else classes.delete(c);
+            return next;
+          },
+          contains: (c) => classes.has(c)
+        },
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.get(k) || null; },
+        removeAttribute(k) { attrs.delete(k); },
+        hasAttribute(k) { return attrs.has(k); },
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        removeEventListener(type, fn) {
+          const arr = listeners.get(type) || [];
+          const idx = arr.indexOf(fn);
+          if (idx >= 0) arr.splice(idx, 1);
+        },
+        dispatchEvent(evt) {
+          const arr = listeners.get(evt.type) || [];
+          for (const fn of [...arr]) fn(evt);
+          return true;
+        },
+        getBoundingClientRect: () => ({ width: 800, height: 600, top: 0, left: 0 }),
+        getContext: () => ({
+          setTransform: () => {},
+          clearRect: () => {},
+          beginPath: () => {},
+          arc: () => {},
+          fill: () => {},
+          stroke: () => {},
+          moveTo: () => {},
+          lineTo: () => {},
+          save: () => {},
+          restore: () => {},
+          clip: () => {},
+          createRadialGradient: () => ({ addColorStop: () => {} }),
+          fillText: () => {},
+          strokeText: () => {},
+          translate: () => {},
+          rotate: () => {},
+          closePath: () => {},
+          fillRect: () => {},
+          setLineDash: () => {},
+          measureText: () => ({ width: 0 }),
+          ellipse: () => {}
+        }),
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        appendChild(ch) {
+          children.push(ch);
+          ch.parentElement = el;
+          return ch;
+        },
+        append(...items) {
+          for (const item of items) {
+            if (item && typeof item === "object") {
+              el.appendChild(item);
+            } else {
+              el.appendChild({ textContent: String(item), parentElement: el });
+            }
+          }
+        }
+      };
+      return el;
+    }
+
+    for (const id of idMatches) {
+      elements.set(id, createMockEl(id, id === 'sky-canvas' ? 'canvas' : 'div'));
+    }
+
+    const body = createMockEl('body', 'body');
+    const doc = {
+      defaultView: win,
+      body,
+      fonts: { ready: Promise.resolve() },
+      hidden: false,
+      getElementById: (id) => elements.get(id) || null,
+      querySelector: (sel) => {
+        if (sel.startsWith('#')) return elements.get(sel.slice(1)) || null;
+        return null;
+      },
+      querySelectorAll: () => [],
+      createElement: (tag) => createMockEl('', tag),
+      addEventListener(t, fn) {
+        if (!docListeners.has(t)) docListeners.set(t, new Set());
+        docListeners.get(t).add(fn);
+      },
+      removeEventListener(t, fn) {
+        docListeners.get(t)?.delete(fn);
+      },
+      dispatchEvent(evt) {
+        const set = docListeners.get(evt.type);
+        if (set) {
+          for (const fn of [...set]) fn(evt);
+        }
+        return true;
+      }
+    };
+    body.ownerDocument = doc;
+    win.document = doc;
+
+    for (const el of elements.values()) {
+      el.ownerDocument = doc;
+    }
+
+    const app = initApp(doc);
+    const badge = doc.getElementById('skyview-status');
+
+    try {
+      // 1. Initial boot without location: STANDBY
+      assert.equal(badge.textContent, '[ STANDBY ]');
+
+      // 2. Location set: LIVE
+      win.dispatchEvent(new MockCustomEvent('locationchange', {
+        detail: { lat: 48.1374, lon: 11.5755, name: 'Munich', timezone: 'Europe/Berlin' }
+      }));
+      assert.equal(badge.textContent, '[ LIVE ]');
+
+      // 3. Time simulation active: SIMULATING
+      win.dispatchEvent(new MockCustomEvent('timechange', {
+        detail: { simulated: true, targetTime: new Date(Date.now() + 3600000) }
+      }));
+      assert.equal(badge.textContent, '[ SIMULATING ]');
+
+      // 4. Time simulation cleared / reset: LIVE
+      win.dispatchEvent(new MockCustomEvent('timechange', {
+        detail: { simulated: false, targetTime: new Date() }
+      }));
+      assert.equal(badge.textContent, '[ LIVE ]');
+
+      // 5. Location cleared: STANDBY
+      win.dispatchEvent(new MockCustomEvent('locationchange', { detail: null }));
+      assert.equal(badge.textContent, '[ STANDBY ]');
+    } finally {
+      if (app && typeof app.destroy === 'function') app.destroy();
     }
   });
 });

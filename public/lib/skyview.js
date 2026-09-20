@@ -54,6 +54,12 @@ export const TAP_PROXIMITY_RADIUS_PX = 32;
 export const TOUCH_SLOP_PX = 10;
 export const RETICLE_ANIMATION_MS = 350;
 export const TARGET_LOCK_RADIUS_DEG = 15;
+export const SKYVIEW_STATUS = Object.freeze({
+  STANDBY: "[ STANDBY ]",
+  LIVE: "[ LIVE ]",
+  SIMULATING: "[ SIMULATING ]",
+  SENSOR_COMPASS: "[ SENSOR COMPASS ]"
+});
 const RETICLE_BRACKET_HALF_PX = 14;
 const RETICLE_START_SCALE = 2.6;
 const RETICLE_ARM_RATIO = 0.42;
@@ -576,6 +582,7 @@ export function createSkyView(canvas, hooks = {}) {
     frameId: null,
     observer: null,
     timeMs: Date.now(),
+    isSimulating: Boolean(hooks && (hooks.isSimulating === true || (typeof hooks.isSimulating === "function" && hooks.isSimulating()))),
     headingDeg: 0,
     astroDirty: true,
     catalog: null,
@@ -634,6 +641,91 @@ export function createSkyView(canvas, hooks = {}) {
   let themeObserver = null;
   let reducedMotionQuery = null;
   let cachedPalette = null;
+
+  let badgeEl = (hooks && hooks.statusBadge) || null;
+  function resolveBadgeEl() {
+    if (badgeEl) return badgeEl;
+    if (hooks && hooks.statusBadge) {
+      badgeEl = hooks.statusBadge;
+      return badgeEl;
+    }
+    if (doc && typeof doc.getElementById === "function") {
+      badgeEl = doc.getElementById("skyview-status") || doc.getElementById("sky-status-tag");
+    }
+    return badgeEl;
+  }
+
+  function computeStatusBadge() {
+    if (state.compass.active) {
+      return { text: SKYVIEW_STATUS.SENSOR_COMPASS, code: "sensor-compass" };
+    }
+    if (!state.observer) {
+      return { text: SKYVIEW_STATUS.STANDBY, code: "standby" };
+    }
+    if (state.isSimulating) {
+      return { text: SKYVIEW_STATUS.SIMULATING, code: "simulating" };
+    }
+    return { text: SKYVIEW_STATUS.LIVE, code: "live" };
+  }
+
+  function normalizeStatusText(status) {
+    if (typeof status !== "string") return null;
+    const clean = status.trim().toUpperCase().replace(/[\[\]]/g, "").trim();
+    if (clean === "LIVE") return { text: SKYVIEW_STATUS.LIVE, code: "live" };
+    if (clean === "SIMULATING" || clean === "SIMULATION") return { text: SKYVIEW_STATUS.SIMULATING, code: "simulating" };
+    if (clean === "SENSOR COMPASS" || clean === "COMPASS" || clean === "SENSOR") return { text: SKYVIEW_STATUS.SENSOR_COMPASS, code: "sensor-compass" };
+    if (clean === "STANDBY") return { text: SKYVIEW_STATUS.STANDBY, code: "standby" };
+    return { text: `[ ${clean} ]`, code: clean.toLowerCase().replace(/\s+/g, "-") };
+  }
+
+  function updateStatusBadge(statusOverride) {
+    let resolved = null;
+    if (typeof statusOverride === "boolean") {
+      state.isSimulating = statusOverride;
+      resolved = computeStatusBadge();
+    } else if (typeof statusOverride === "string" && statusOverride.trim()) {
+      resolved = normalizeStatusText(statusOverride);
+      if (resolved.code === "simulating") state.isSimulating = true;
+      else if (resolved.code === "live") state.isSimulating = false;
+      else if (resolved.code === "sensor-compass") state.compass.active = true;
+      else if (resolved.code === "standby") {
+        state.isSimulating = false;
+        state.compass.active = false;
+      }
+    } else {
+      resolved = computeStatusBadge();
+    }
+
+    const el = resolveBadgeEl();
+    if (el) {
+      el.textContent = resolved.text;
+      if (el.dataset) el.dataset.status = resolved.code;
+      el.className = `hud-tag pass-badge is-${resolved.code}`;
+    }
+
+    if (typeof hooks.onStatusChange === "function") {
+      hooks.onStatusChange(resolved.text, resolved.code);
+    }
+
+    return resolved.text;
+  }
+
+  function getStatusBadge() {
+    const el = resolveBadgeEl();
+    if (el && typeof el.textContent === "string" && el.textContent.trim()) {
+      return el.textContent.trim();
+    }
+    return computeStatusBadge().text;
+  }
+
+  function setSimulating(flag) {
+    state.isSimulating = Boolean(flag);
+    return updateStatusBadge();
+  }
+
+  function isSimulating() {
+    return Boolean(state.isSimulating);
+  }
 
   function acquireScratch(count) {
     if (scratch.x.length < count) {
@@ -1947,6 +2039,7 @@ export function createSkyView(canvas, hooks = {}) {
     state.astroDirty = true;
     clearSelection(false);
     if (state.observer) ensureCatalog();
+    updateStatusBadge();
     markDirty();
   }
 
@@ -1978,6 +2071,7 @@ export function createSkyView(canvas, hooks = {}) {
     if (validated === null) {
       state.compass.active = false;
       state.compass.exitRequested = false;
+      updateStatusBadge();
       markDirty();
       return;
     }
@@ -1985,6 +2079,7 @@ export function createSkyView(canvas, hooks = {}) {
     state.compass.exitRequested = false;
     state.compass.pitchDeg = validated.pitchDeg;
     state.compass.rollDeg = validated.rollDeg;
+    updateStatusBadge();
     markDirty();
   }
 
@@ -1996,6 +2091,8 @@ export function createSkyView(canvas, hooks = {}) {
   function requestCompassExit() {
     if (!state.compass.active || state.compass.exitRequested) return;
     state.compass.exitRequested = true;
+    state.compass.active = false;
+    updateStatusBadge();
     if (typeof hooks.onCompassExit === "function") hooks.onCompassExit();
   }
 
@@ -2138,6 +2235,7 @@ export function createSkyView(canvas, hooks = {}) {
   syncSize();
   ensureCatalog();
   ensureConstellations();
+  updateStatusBadge();
 
   return {
     setObserver,
@@ -2156,6 +2254,12 @@ export function createSkyView(canvas, hooks = {}) {
     clearSelection,
     getSelection,
     project,
+    updateStatusBadge,
+    setStatusBadge: updateStatusBadge,
+    getStatusBadge,
+    getStatus: getStatusBadge,
+    setSimulating,
+    isSimulating,
     markDirty,
     destroy
   };

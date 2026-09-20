@@ -476,9 +476,16 @@ h3 {
     gap: var(--space-6);
   }
 
+  .skyview-column {
+    position: sticky;
+    top: calc(var(--header-height, 64px) + var(--space-4));
+    align-self: start;
+  }
+
   .skyview-frame {
     aspect-ratio: auto;
     min-height: 480px;
+    max-height: calc(100vh - 120px);
   }
 }
 
@@ -1856,6 +1863,30 @@ main > .empty-note {
   color: var(--color-text-secondary);
   border-color: color-mix(in srgb, var(--color-radiant-orange) 50%, var(--color-border-subtle));
   background-color: color-mix(in srgb, var(--color-radiant-orange) 12%, var(--color-surface-active));
+}
+
+.pass-badge.is-live {
+  color: var(--color-text-secondary);
+  border-color: color-mix(in srgb, var(--color-aurora-green) 45%, var(--color-border-subtle));
+  background-color: color-mix(in srgb, var(--color-aurora-green) 12%, var(--color-surface-active));
+}
+
+.pass-badge.is-simulating {
+  color: var(--color-text-secondary);
+  border-color: color-mix(in srgb, var(--color-celestial-amber) 45%, var(--color-border-subtle));
+  background-color: color-mix(in srgb, var(--color-celestial-amber) 12%, var(--color-surface-active));
+}
+
+.pass-badge.is-sensor-compass {
+  color: var(--color-text-secondary);
+  border-color: color-mix(in srgb, var(--color-aurora-cyan) 45%, var(--color-border-subtle));
+  background-color: color-mix(in srgb, var(--color-aurora-cyan) 12%, var(--color-surface-active));
+}
+
+.pass-badge.is-standby {
+  color: var(--color-text-muted);
+  border-color: var(--color-border-subtle);
+  background-color: var(--color-surface-active);
 }
 
 .clarity-layers {
