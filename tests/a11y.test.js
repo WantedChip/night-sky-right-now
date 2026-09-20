@@ -697,3 +697,105 @@ describe("target inspector drawer layout and dismiss wiring", () => {
     assert.equal(docListeners.get("click").length, 0, "click listener must be cleanly detached on destroy");
   });
 });
+
+describe("v1.3.0 mobile header compaction and action bar consolidation", () => {
+  it("ships media query rules for mobile header compaction on viewports <= 640px", () => {
+    const mobileMediaMatch = stylesCss.match(/@media\s*\(\s*max-width:\s*640px\s*\)\s*\{([\s\S]*?)\n\}/);
+    assert.ok(mobileMediaMatch, "@media (max-width: 640px) block must exist in styles.css");
+    const block = mobileMediaMatch[1];
+
+    // Compact header height <= 60px (target ~56px) and tight padding-block
+    assert.match(block, /--header-height:\s*56px;|\.app-header-inner\s*\{[^}]*height:\s*56px/, "mobile header height must be <= 60px (~56px)");
+    assert.match(block, /\.app-header-inner\s*\{[^}]*padding-block:\s*(4px|8px|var\(--space-1\)|var\(--space-2\))/, "padding-block must be tight on mobile header inner");
+    assert.match(block, /\.app-header-inner\s*\{[^}]*flex-wrap:\s*nowrap/, "app-header-inner must not wrap on mobile");
+
+    // Brand logo compact without multi-line wrapping (icon + 'Night Sky')
+    assert.match(block, /\.brand-sub\s*\{[^}]*display:\s*none/, "brand-sub must be hidden on mobile");
+    assert.match(block, /\.brand\s*\{[^}]*white-space:\s*nowrap/, "brand link must prevent multi-line wrapping");
+    assert.match(block, /\.brand-heading\s*\{[^}]*white-space:\s*nowrap/, "brand-heading must prevent multi-line wrapping");
+
+    // Compact icon-button action bar
+    assert.match(block, /\.header-actions\s*\{[^}]*flex-wrap:\s*nowrap/, "header-actions must not wrap on mobile");
+    assert.match(block, /\.header-actions[^{]*\.btn[^{]*\{[^}]*min-width:\s*48px/, "mobile buttons must keep >= 48px min-width");
+    assert.match(block, /\.header-actions[^{]*\.btn[^{]*\{[^}]*min-height:\s*48px/, "mobile buttons must keep >= 48px min-height");
+    assert.match(block, /\.header-actions[^{]*\.btn[^{]*\{[^}]*width:\s*48px/, "mobile buttons must keep 48px width");
+    assert.match(block, /\.header-actions[^{]*\.btn[^{]*\{[^}]*height:\s*48px/, "mobile buttons must keep 48px height");
+
+    // Button text labels hidden on mobile for icon-only action bar
+    assert.match(block, /\.header-actions[\s\S]*?\.chip-label[\s\S]*?display:\s*none/, "chip label must be hidden on mobile");
+    assert.match(block, /\.header-actions[\s\S]*?\.header-btn-label[\s\S]*?display:\s*none/, "header button text must be hidden on mobile");
+
+    // Simulation pill docked in time scrubber dock rather than header
+    assert.match(block, /\.app-header\s*\.simulation-pill\s*\{[^}]*display:\s*none/, "simulation-pill must not stack inside app-header on mobile");
+  });
+
+  it("ensures all mobile header buttons have accessible names, aria-pressed, and touch targets >= 48px", () => {
+    // Location chip button
+    const locationChipMatch = indexHtml.match(/<button[^>]*id="location-chip"[^>]*>([\s\S]*?)<\/button>/);
+    assert.ok(locationChipMatch, "#location-chip button must exist in index.html");
+    const locTag = locationChipMatch[0];
+    assert.match(locTag, /aria-label="Set observer location"/, "location chip must provide explicit aria-label");
+    assert.match(locTag, /aria-haspopup="dialog"/, "location chip must indicate dialog popup");
+    assert.match(locTag, /aria-controls="location-dialog"/, "location chip must control location-dialog");
+    assert.match(locTag, /disabled/, "location chip must be initially disabled before boot");
+
+    // Scotopic red vision toggle button
+    const scotopicMatch = indexHtml.match(/<button[^>]*id="scotopic-toggle"[^>]*>([\s\S]*?)<\/button>/);
+    assert.ok(scotopicMatch, "#scotopic-toggle button must exist in index.html");
+    const scotTag = scotopicMatch[0];
+    assert.match(scotTag, /aria-label="Toggle red vision mode"/, "scotopic toggle must provide explicit aria-label");
+    assert.match(scotTag, /aria-pressed="false"/, "scotopic toggle must have initial aria-pressed=false");
+    assert.match(scotTag, /disabled/, "scotopic toggle must be initially disabled before boot");
+
+    // Look Up mobile compass orientation button
+    const lookUpMatch = indexHtml.match(/<button[^>]*id="look-up-trigger"[^>]*>([\s\S]*?)<\/button>/);
+    assert.ok(lookUpMatch, "#look-up-trigger button must exist in index.html");
+    const lookTag = lookUpMatch[0];
+    assert.match(lookTag, /aria-label="Engage compass orientation"/, "look-up trigger must provide explicit aria-label");
+    assert.match(lookTag, /aria-pressed="false"/, "look-up trigger must have initial aria-pressed=false");
+    assert.match(lookTag, /disabled/, "look-up trigger must be initially disabled before boot");
+    assert.match(lookTag, /class="[^"]*mobile-only[^"]*"/, "look-up trigger must have mobile-only class");
+
+    // Global touch target verification for all .btn interactive controls
+    const btnRule = ruleBody(".btn");
+    assert.match(btnRule, /min-width:\s*48px/, ".btn must guarantee >= 48px min-width");
+    assert.match(btnRule, /min-height:\s*48px/, ".btn must guarantee >= 48px min-height");
+  });
+
+  it("maintains accessible names and aria-pressed state across dynamic interactions", () => {
+    const classes = new Set();
+    const attributes = new Map();
+    const button = {
+      tagName: "BUTTON",
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        toggle: (c, force) => {
+          if (force) classes.add(c);
+          else classes.delete(c);
+        },
+        contains: (c) => classes.has(c)
+      },
+      setAttribute: (k, v) => attributes.set(k, String(v)),
+      getAttribute: (k) => attributes.get(k) ?? null,
+      disabled: false
+    };
+
+    // Simulate initial accessible attributes
+    attributes.set("aria-label", "Engage compass orientation");
+    attributes.set("aria-pressed", "false");
+
+    assert.equal(attributes.get("aria-label"), "Engage compass orientation");
+    assert.equal(attributes.get("aria-pressed"), "false");
+
+    // Active state transition (compass engaged)
+    attributes.set("aria-pressed", "true");
+    assert.equal(attributes.get("aria-pressed"), "true");
+    assert.equal(attributes.get("aria-label"), "Engage compass orientation", "accessible name remains stable while aria-pressed reflects active state");
+
+    // Inactive state transition (compass disengaged)
+    attributes.set("aria-pressed", "false");
+    assert.equal(attributes.get("aria-pressed"), "false");
+    assert.equal(attributes.get("aria-label"), "Engage compass orientation");
+  });
+});

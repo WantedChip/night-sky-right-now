@@ -615,6 +615,90 @@ h3 {
   white-space: nowrap;
 }
 
+@media (max-width: 640px) {
+  :root {
+    --header-height: 56px;
+  }
+
+  .app-header {
+    height: 56px;
+    max-height: 56px;
+  }
+
+  .app-header-inner {
+    min-height: 56px;
+    height: 56px;
+    max-height: 56px;
+    padding-block: 4px;
+    padding-inline: var(--space-3);
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .brand-heading {
+    font-size: 1rem;
+    line-height: 1;
+    white-space: nowrap;
+    margin: 0;
+    flex-shrink: 0;
+  }
+
+  .brand {
+    gap: var(--space-1);
+    white-space: nowrap;
+  }
+
+  .brand-mark {
+    width: 24px;
+    height: 24px;
+  }
+
+  .brand-name {
+    white-space: nowrap;
+    font-size: 0.9375rem;
+  }
+
+  .brand-sub {
+    display: none;
+  }
+
+  .header-actions {
+    display: inline-flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--space-1);
+    flex-shrink: 0;
+  }
+
+  .header-actions .btn,
+  .header-actions #location-chip,
+  .header-actions #scotopic-toggle,
+  .header-actions #look-up-trigger {
+    width: 48px;
+    height: 48px;
+    min-width: 48px;
+    min-height: 48px;
+    padding: 0;
+    justify-content: center;
+    border-radius: var(--radius-sm);
+  }
+
+  .header-actions .chip-label,
+  .header-actions .header-btn-label {
+    display: none;
+  }
+
+  .app-header .simulation-pill {
+    display: none !important;
+  }
+
+  .app-main {
+    margin-top: var(--space-4);
+  }
+}
+
 .panel-head {
   display: flex;
   align-items: center;
