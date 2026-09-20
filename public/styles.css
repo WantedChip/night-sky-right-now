@@ -91,6 +91,8 @@
 
   --hairline: 1px;
 
+  --shadow-elevated: 0 12px 32px rgb(3 5 9 / 0.55);
+
   --motion-fast: 150ms;
   --motion-base: 220ms;
   --motion-lock: 350ms;
@@ -138,6 +140,8 @@ body.scotopic-mode {
   --accent-starlight: #ff6b6b;
   --accent-aurora: #ff4d4d;
   --accent-orbit: #ff4d4d;
+
+  --shadow-elevated: 0 12px 32px rgb(18 4 4 / 0.75);
 }
 
 body.scotopic-mode,
@@ -1112,11 +1116,19 @@ main > .empty-note {
 
 .modal {
   width: min(520px, calc(100vw - 2 * var(--space-4)));
+  max-height: calc(100vh - 2 * var(--space-4));
   padding: 0;
   background-color: var(--color-surface-card);
   border: var(--hairline) solid var(--color-border-default);
   border-radius: var(--radius-md);
   color: var(--color-text-primary);
+  overflow: visible;
+}
+
+@media (max-height: 480px) {
+  .modal {
+    overflow-y: auto;
+  }
 }
 
 .modal::backdrop {
@@ -1185,16 +1197,19 @@ main > .empty-note {
 
 .search-results {
   position: absolute;
-  top: calc(100% + var(--space-1));
-  right: 0;
+  top: 100%;
   left: 0;
+  right: 0;
   z-index: 10;
-  max-height: 264px;
+  max-height: 220px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   background-color: var(--color-surface-elevated);
   border: var(--hairline) solid var(--color-border-default);
   border-radius: var(--radius-sm);
-  box-shadow: 0 12px 32px rgb(3 5 9 / 0.55);
+  box-shadow: var(--shadow-elevated);
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border-focus) transparent;
 }
 
 .search-result {

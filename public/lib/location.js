@@ -177,6 +177,10 @@ export function initLocationUI(doc = document) {
 
   const listboxOpen = () => !resultsBox.hidden;
 
+  const win = doc?.defaultView || (typeof window !== "undefined" ? window : (typeof globalThis !== "undefined" ? globalThis : null));
+  const safeSetTimeout = (fn, ms) => (win?.setTimeout ? win.setTimeout(fn, ms) : setTimeout(fn, ms));
+  const safeClearTimeout = (id) => (win?.clearTimeout ? win.clearTimeout(id) : clearTimeout(id));
+
   function setStatus(message, kind = "info") {
     if (!statusEl) return;
     statusEl.textContent = message;
@@ -186,7 +190,7 @@ export function initLocationUI(doc = document) {
   function announce(message) {
     if (!liveRegion) return;
     liveRegion.textContent = "";
-    window.setTimeout(() => {
+    safeSetTimeout(() => {
       liveRegion.textContent = message;
     }, 100);
   }
@@ -198,8 +202,6 @@ export function initLocationUI(doc = document) {
   function setClearVisible(visible) {
     if (clearBtn) clearBtn.hidden = !visible;
   }
-
-  const win = doc?.defaultView || (typeof window !== "undefined" ? window : null);
 
   function dispatchLocationChange(detail) {
     const createEvent = () =>
@@ -232,6 +234,36 @@ export function initLocationUI(doc = document) {
     activeIndex = -1;
     searchInput.setAttribute("aria-expanded", "false");
     searchInput.removeAttribute("aria-activedescendant");
+    if (dialog && typeof dialog.scrollTop === "number" && dialog.scrollTop > 0) {
+      dialog.scrollTop = 0;
+    }
+    if (form && typeof form.scrollTop === "number" && form.scrollTop > 0) {
+      form.scrollTop = 0;
+    }
+  }
+
+  function isTargetInsideCombobox(target) {
+    if (!target) return false;
+    if (target === searchInput || target === resultsBox) return true;
+    const combobox = searchInput.closest?.(".combobox") || resultsBox.parentElement;
+    if (combobox && typeof combobox.contains === "function" && combobox.contains(target)) return true;
+    if (searchInput && typeof searchInput.contains === "function" && searchInput.contains(target)) return true;
+    if (resultsBox && typeof resultsBox.contains === "function" && resultsBox.contains(target)) return true;
+    return false;
+  }
+
+  function handleDocumentClick(event) {
+    if (!listboxOpen()) return;
+    if (!isTargetInsideCombobox(event.target)) {
+      resetSearchUI();
+    }
+  }
+
+  function handleFocusIn(event) {
+    if (!listboxOpen()) return;
+    if (!isTargetInsideCombobox(event.target)) {
+      resetSearchUI();
+    }
   }
 
   function setActive(index) {
@@ -385,8 +417,8 @@ export function initLocationUI(doc = document) {
   }
 
   function handleSearchInput() {
-    window.clearTimeout(debounceId);
-    debounceId = window.setTimeout(() => {
+    safeClearTimeout(debounceId);
+    debounceId = safeSetTimeout(() => {
       runSearch(searchInput.value);
     }, SEARCH_DEBOUNCE_MS);
   }
@@ -399,6 +431,7 @@ export function initLocationUI(doc = document) {
       return;
     }
     chip.setAttribute("aria-expanded", "true");
+    resetSearchUI();
     searchInput.focus();
   }
 
@@ -470,12 +503,29 @@ export function initLocationUI(doc = document) {
       .catch(onFailure);
   }
 
+  if (typeof doc.addEventListener === "function") {
+    doc.addEventListener("click", handleDocumentClick);
+    doc.addEventListener("focusin", handleFocusIn);
+  }
   chip.addEventListener("click", handleChipClick);
   dialog.addEventListener("close", handleDialogClose);
   form.addEventListener("submit", handleFormSubmit);
   searchInput.addEventListener("input", handleSearchInput);
   searchInput.addEventListener("keydown", handleSearchKeydown);
   clearBtn?.addEventListener("click", handleClearClick);
+
+  function destroy() {
+    if (typeof doc.removeEventListener === "function") {
+      doc.removeEventListener("click", handleDocumentClick);
+      doc.removeEventListener("focusin", handleFocusIn);
+    }
+    chip.removeEventListener("click", handleChipClick);
+    dialog.removeEventListener("close", handleDialogClose);
+    form.removeEventListener("submit", handleFormSubmit);
+    searchInput.removeEventListener("input", handleSearchInput);
+    searchInput.removeEventListener("keydown", handleSearchKeydown);
+    clearBtn?.removeEventListener("click", handleClearClick);
+  }
 
   const stored = loadStoredLocation();
   chip.disabled = false;
@@ -492,7 +542,8 @@ export function initLocationUI(doc = document) {
     openDialog,
     closeDialog,
     getResults: () => results.slice(),
-    getActiveIndex: () => activeIndex
+    getActiveIndex: () => activeIndex,
+    destroy
   };
 }
 
