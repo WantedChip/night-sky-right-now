@@ -69,21 +69,23 @@
       <section id="sky-view-container" class="sky-panel skyview-column" aria-labelledby="sky-view-title">
         <div class="panel-head">
           <h2 id="sky-view-title" class="section-title">Sky View</h2>
-          <span class="hud-tag pass-badge is-standby" id="skyview-status" data-status="standby">[ STANDBY ]</span>
+          <div class="panel-actions">
+            <button type="button" id="toggle-asterisms" class="btn btn-sm asterisms-toggle frame-toggle" aria-pressed="true" title="Toggle constellation lines, asterism names and body labels">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <polyline points="4 19 9 12 13 15 20 6"></polyline>
+                <circle cx="9" cy="12" r="1.4"></circle>
+                <circle cx="13" cy="15" r="1.4"></circle>
+              </svg>
+              <span aria-hidden="true">[ Asterisms ]</span>
+            </button>
+            <span class="hud-tag pass-badge is-standby" id="skyview-status" data-status="standby">[ STANDBY ]</span>
+          </div>
         </div>
 
         <div class="skyview-frame">
           <canvas id="sky-canvas" width="1280" height="960" role="img" aria-label="Interactive polar sky view chart. Tap a celestial body or bright star to identify it; use the Visible Tonight list below for keyboard access.">
             <p>Your browser does not support the HTML5 canvas. Use the Visible Tonight list below to browse celestial bodies.</p>
           </canvas>
-          <button type="button" id="sky-layers-toggle" class="btn frame-toggle" aria-pressed="true" title="Toggle constellation lines, asterism names and body labels">
-            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-              <polyline points="4 19 9 12 13 15 20 6"></polyline>
-              <circle cx="9" cy="12" r="1.4"></circle>
-              <circle cx="13" cy="15" r="1.4"></circle>
-            </svg>
-            <span aria-hidden="true">[ Asterisms ]</span>
-          </button>
         </div>
 
         <div id="time-scrubber-dock" class="scrubber-dock">
@@ -103,12 +105,12 @@
           </div>
         </div>
 
-        <div id="reticle-controls" class="reticle-controls" role="group" aria-label="Cardinal heading controls">
+        <div id="reticle-controls" class="cardinal-controls reticle-controls" role="group" aria-label="Cardinal heading controls">
           <button type="button" class="btn reticle-btn" data-heading="north" aria-label="Face north" disabled>N</button>
           <button type="button" class="btn reticle-btn" data-heading="east" aria-label="Face east" disabled>E</button>
           <button type="button" class="btn reticle-btn" data-heading="south" aria-label="Face south" disabled>S</button>
           <button type="button" class="btn reticle-btn" data-heading="west" aria-label="Face west" disabled>W</button>
-          <button type="button" id="reset-view" class="btn reticle-btn-wide" disabled>
+          <button type="button" id="reset-view" class="btn btn--reset reticle-btn-wide" disabled>
             <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
               <circle cx="12" cy="12" r="7"></circle>
               <path d="M12 2v4M12 18v4M2 12h4M18 12h4"></path>

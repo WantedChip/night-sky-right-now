@@ -1214,3 +1214,549 @@ describe('responsive desktop HUD and dynamic instrument status badge (v1.2.2)', 
     }
   });
 });
+
+describe('v1.3.2 touch controls, horizon asterisms & cardinal layout alignment', () => {
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+  const stylesCss = fs.readFileSync(path.join(ROOT, 'public', 'styles.css'), 'utf8');
+
+  it('repositions asterisms toggle to card header adjacent to status badge and removes floating controls from skyview frame', () => {
+    // 1. Check index.html markup
+    const skyViewContainerMatch = indexHtml.match(/<section id="sky-view-container"[^>]*>([\s\S]*?)<\/section>/);
+    assert.ok(skyViewContainerMatch, '#sky-view-container must exist');
+    const containerContent = skyViewContainerMatch[1];
+
+    const panelHeadMatch = containerContent.match(/<div class="panel-head">([\s\S]*?)<\/div>/);
+    assert.ok(panelHeadMatch, '.panel-head must exist in skyview container');
+    const headContent = panelHeadMatch[1];
+
+    // toggle-asterisms must be inside panel-head (adjacent to status badge)
+    assert.match(headContent, /id="toggle-asterisms"/, '#toggle-asterisms must be located in .panel-head');
+    assert.match(headContent, /id="skyview-status"/, '#skyview-status must be located in .panel-head');
+    assert.match(headContent, /class="[^"]*\basterisms-toggle\b[^"]*"/, 'button must feature .asterisms-toggle class');
+
+    // skyview-frame must contain the canvas and NO buttons
+    const frameMatch = containerContent.match(/<div class="skyview-frame">([\s\S]*?)<\/div>/);
+    assert.ok(frameMatch, '.skyview-frame must exist');
+    const frameContent = frameMatch[1];
+    assert.match(frameContent, /<canvas id="sky-canvas"/, 'canvas must be inside skyview-frame');
+    assert.doesNotMatch(frameContent, /<button/i, 'no floating button controls allowed inside .skyview-frame');
+
+    // 2. Check styles.css rules
+    assert.match(stylesCss, /\.panel-head\s*\{[^}]*display:\s*flex/, '.panel-head must be a flex container');
+    assert.match(stylesCss, /\.panel-head\s*\{[^}]*justify-content:\s*space-between/, '.panel-head must justify content space-between');
+    assert.match(stylesCss, /\.panel-actions\s*\{[^}]*display:\s*(inline-flex|flex)/, '.panel-actions must be a flex/inline-flex container');
+    assert.match(stylesCss, /\.asterisms-toggle[^{]*\{[^}]*font-family:\s*var\(--font-telemetry\)/, '.asterisms-toggle must use telemetry font');
+  });
+
+  it('enforces non-wrapping single-row toolbar layout for cardinal controls in styles.css', () => {
+    // 1. Cardinal controls markup in index.html
+    assert.match(indexHtml, /<div id="reticle-controls" class="[^"]*\bcardinal-controls\b[^"]*"/, '#reticle-controls must have class cardinal-controls');
+    assert.match(indexHtml, /<button[^>]*data-heading="north"[^>]*>N<\/button>/, 'North button must exist');
+    assert.match(indexHtml, /<button[^>]*data-heading="east"[^>]*>E<\/button>/, 'East button must exist');
+    assert.match(indexHtml, /<button[^>]*data-heading="south"[^>]*>S<\/button>/, 'South button must exist');
+    assert.match(indexHtml, /<button[^>]*data-heading="west"[^>]*>W<\/button>/, 'West button must exist');
+    assert.match(indexHtml, /<button[^>]*id="reset-view"[^>]*class="[^"]*\bbtn--reset\b[^"]*"/, '#reset-view must have class btn--reset');
+
+    // 2. Cardinal controls CSS in styles.css
+    const cardinalBlock = stylesCss.match(/\.cardinal-controls\s*\{([^{}]+)\}/);
+    assert.ok(cardinalBlock, '.cardinal-controls rule block must exist in styles.css');
+    assert.match(cardinalBlock[1], /display:\s*flex/, '.cardinal-controls must display flex');
+    assert.match(cardinalBlock[1], /align-items:\s*center/, '.cardinal-controls must align items center');
+    assert.match(cardinalBlock[1], /flex-wrap:\s*nowrap/, '.cardinal-controls must enforce nowrap');
+    assert.match(cardinalBlock[1], /gap:\s*var\(--space-2\)/, '.cardinal-controls must use var(--space-2) gap');
+    assert.match(cardinalBlock[1], /width:\s*100%/, '.cardinal-controls must span 100% width');
+
+    const cardinalBtnBlock = stylesCss.match(/\.cardinal-controls\s+\.btn\s*\{([^{}]+)\}/);
+    assert.ok(cardinalBtnBlock, '.cardinal-controls .btn rule block must exist');
+    assert.match(cardinalBtnBlock[1], /flex:\s*1/, '.cardinal-controls .btn must have flex: 1');
+    assert.match(cardinalBtnBlock[1], /min-width:\s*0/, '.cardinal-controls .btn must have min-width: 0');
+    assert.match(cardinalBtnBlock[1], /padding-inline:\s*var\(--space-2\)/, '.cardinal-controls .btn must have padding-inline: var(--space-2)');
+    assert.match(cardinalBtnBlock[1], /text-align:\s*center/, '.cardinal-controls .btn must have text-align: center');
+
+    const resetBtnBlock = stylesCss.match(/\.cardinal-controls\s+\.btn--reset\s*\{([^{}]+)\}/);
+    assert.ok(resetBtnBlock, '.cardinal-controls .btn--reset rule block must exist');
+    assert.match(resetBtnBlock[1], /flex:\s*2/, '.cardinal-controls .btn--reset must have flex: 2');
+  });
+
+  it('toggles asterisms overlays and updates aria-pressed and localStorage on click', async () => {
+    const { initApp } = await import(pathToFileURL(path.join(ROOT, 'public', 'app.js')).href);
+
+    const docListeners = new Map();
+    const winListeners = new Map();
+    const storageMap = new Map();
+    let nextTimerId = 1;
+
+    class MockCustomEvent {
+      constructor(type, init = {}) {
+        this.type = type;
+        this.detail = init.detail;
+      }
+    }
+
+    const win = {
+      addEventListener(type, fn) {
+        if (!winListeners.has(type)) winListeners.set(type, new Set());
+        winListeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        winListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent(event) {
+        const set = winListeners.get(event.type);
+        if (set) {
+          for (const fn of [...set]) fn(event);
+        }
+        return true;
+      },
+      setInterval() { return nextTimerId++; },
+      clearInterval() {},
+      setTimeout() { return nextTimerId++; },
+      clearTimeout() {},
+      requestAnimationFrame() { return nextTimerId++; },
+      cancelAnimationFrame() {},
+      localStorage: {
+        getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => storageMap.set(k, String(v)),
+        removeItem: (k) => storageMap.delete(k),
+        clear: () => storageMap.clear()
+      },
+      CustomEvent: MockCustomEvent,
+      devicePixelRatio: 1,
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      ResizeObserver: class { observe() {} disconnect() {} },
+      MutationObserver: class { observe() {} disconnect() {} },
+      navigator: { onLine: true },
+      HTMLElement: class {}
+    };
+
+    const idMatches = [...indexHtml.matchAll(/id="([^"]+)"/g)].map((m) => m[1]);
+    const elements = new Map();
+
+    function createMockEl(id, tag = 'div') {
+      const classes = new Set();
+      const attrs = new Map();
+      const listeners = new Map();
+      const children = [];
+      const el = {
+        id,
+        tagName: tag.toUpperCase(),
+        textContent: id === 'skyview-status' ? '[ STANDBY ]' : '',
+        value: '0',
+        disabled: false,
+        hidden: false,
+        dataset: {},
+        style: {},
+        ownerDocument: null,
+        parentElement: null,
+        children,
+        classList: {
+          add: (...c) => c.forEach((cls) => classes.add(cls)),
+          remove: (...c) => c.forEach((cls) => classes.delete(cls)),
+          toggle: (c, force) => {
+            const next = force !== undefined ? Boolean(force) : !classes.has(c);
+            if (next) classes.add(c);
+            else classes.delete(c);
+            return next;
+          },
+          contains: (c) => classes.has(c)
+        },
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.get(k) || null; },
+        removeAttribute(k) { attrs.delete(k); },
+        hasAttribute(k) { return attrs.has(k); },
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        removeEventListener(type, fn) {
+          const arr = listeners.get(type) || [];
+          const idx = arr.indexOf(fn);
+          if (idx >= 0) arr.splice(idx, 1);
+        },
+        dispatchEvent(evt) {
+          const arr = listeners.get(evt.type) || [];
+          for (const fn of [...arr]) fn(evt);
+          return true;
+        },
+        getBoundingClientRect: () => ({ width: 800, height: 600, top: 0, left: 0 }),
+        getContext: () => ({
+          setTransform: () => {},
+          clearRect: () => {},
+          beginPath: () => {},
+          arc: () => {},
+          fill: () => {},
+          stroke: () => {},
+          moveTo: () => {},
+          lineTo: () => {},
+          save: () => {},
+          restore: () => {},
+          clip: () => {},
+          createRadialGradient: () => ({ addColorStop: () => {} }),
+          fillText: () => {},
+          strokeText: () => {},
+          translate: () => {},
+          rotate: () => {},
+          closePath: () => {},
+          fillRect: () => {},
+          setLineDash: () => {},
+          measureText: () => ({ width: 0 }),
+          ellipse: () => {}
+        }),
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        appendChild(ch) {
+          children.push(ch);
+          ch.parentElement = el;
+          return ch;
+        },
+        append(...items) {
+          for (const item of items) {
+            if (item && typeof item === 'object') el.appendChild(item);
+            else el.appendChild({ textContent: String(item), parentElement: el });
+          }
+        }
+      };
+      return el;
+    }
+
+    for (const id of idMatches) {
+      elements.set(id, createMockEl(id, id === 'sky-canvas' ? 'canvas' : id.includes('toggle') ? 'button' : 'div'));
+    }
+
+    const cardinalButtons = ['north', 'east', 'south', 'west'].map((h) => {
+      const btn = createMockEl(`cardinal-${h}`, 'button');
+      btn.dataset = { heading: h };
+      btn.textContent = h[0].toUpperCase();
+      btn.disabled = true;
+      return btn;
+    });
+
+    const reticleControlsEl = elements.get('reticle-controls');
+    if (reticleControlsEl) {
+      reticleControlsEl.querySelectorAll = (sel) => {
+        if (sel.includes('[data-heading]')) return cardinalButtons;
+        return [];
+      };
+    }
+
+    const body = createMockEl('body', 'body');
+    const doc = {
+      defaultView: win,
+      body,
+      fonts: { ready: Promise.resolve() },
+      hidden: false,
+      getElementById: (id) => elements.get(id) || null,
+      querySelector: (sel) => {
+        if (sel.startsWith('#')) return elements.get(sel.slice(1)) || null;
+        return null;
+      },
+      querySelectorAll: (sel) => {
+        if (sel.includes('[data-heading]')) return cardinalButtons;
+        return [];
+      },
+      createElement: (tag) => createMockEl('', tag),
+      addEventListener(t, fn) {
+        if (!docListeners.has(t)) docListeners.set(t, new Set());
+        docListeners.get(t).add(fn);
+      },
+      removeEventListener(t, fn) {
+        docListeners.get(t)?.delete(fn);
+      },
+      dispatchEvent(evt) {
+        const set = docListeners.get(evt.type);
+        if (set) {
+          for (const fn of [...set]) fn(evt);
+        }
+        return true;
+      }
+    };
+    body.ownerDocument = doc;
+    win.document = doc;
+    for (const el of elements.values()) el.ownerDocument = doc;
+    for (const btn of cardinalButtons) btn.ownerDocument = doc;
+
+    const app = initApp(doc);
+    const toggleBtn = doc.getElementById('toggle-asterisms');
+    assert.ok(toggleBtn, '#toggle-asterisms must exist');
+
+    try {
+      // 1. Initial state: overlays enabled, aria-pressed is true
+      assert.equal(toggleBtn.getAttribute('aria-pressed'), 'true');
+      assert.equal(app.sky.getOverlaysEnabled(), true);
+
+      // 2. Click toggles overlays off
+      toggleBtn.dispatchEvent({ type: 'click' });
+      assert.equal(toggleBtn.getAttribute('aria-pressed'), 'false');
+      assert.equal(app.sky.getOverlaysEnabled(), false);
+      const savedOff = JSON.parse(storageMap.get('nightsky_settings') || '{}');
+      assert.equal(savedOff.asterisms, false);
+
+      // 3. Click toggles overlays back on
+      toggleBtn.dispatchEvent({ type: 'click' });
+      assert.equal(toggleBtn.getAttribute('aria-pressed'), 'true');
+      assert.equal(app.sky.getOverlaysEnabled(), true);
+      const savedOn = JSON.parse(storageMap.get('nightsky_settings') || '{}');
+      assert.equal(savedOn.asterisms, true);
+    } finally {
+      if (app && typeof app.destroy === 'function') app.destroy();
+    }
+  });
+
+  it('dispatches headingchange events and updates skyview heading upon cardinal button clicks', async () => {
+    const { initApp } = await import(pathToFileURL(path.join(ROOT, 'public', 'app.js')).href);
+
+    const docListeners = new Map();
+    const winListeners = new Map();
+    const dispatchedHeadings = [];
+    let nextTimerId = 1;
+
+    class MockCustomEvent {
+      constructor(type, init = {}) {
+        this.type = type;
+        this.detail = init.detail;
+      }
+    }
+
+    const win = {
+      addEventListener(type, fn) {
+        if (!winListeners.has(type)) winListeners.set(type, new Set());
+        winListeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        winListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent(event) {
+        if (event.type === 'headingchange') dispatchedHeadings.push(event.detail);
+        const set = winListeners.get(event.type);
+        if (set) {
+          for (const fn of [...set]) fn(event);
+        }
+        return true;
+      },
+      setInterval() { return nextTimerId++; },
+      clearInterval() {},
+      setTimeout() { return nextTimerId++; },
+      clearTimeout() {},
+      requestAnimationFrame() { return nextTimerId++; },
+      cancelAnimationFrame() {},
+      localStorage: {
+        getItem: () => null,
+        setItem: () => {},
+        removeItem: () => {},
+        clear: () => {}
+      },
+      CustomEvent: MockCustomEvent,
+      devicePixelRatio: 1,
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      ResizeObserver: class { observe() {} disconnect() {} },
+      MutationObserver: class { observe() {} disconnect() {} },
+      navigator: { onLine: true },
+      HTMLElement: class {}
+    };
+
+    const idMatches = [...indexHtml.matchAll(/id="([^"]+)"/g)].map((m) => m[1]);
+    const elements = new Map();
+
+    function createMockEl(id, tag = 'div') {
+      const classes = new Set();
+      const attrs = new Map();
+      const listeners = new Map();
+      const children = [];
+      const el = {
+        id,
+        tagName: tag.toUpperCase(),
+        textContent: id === 'skyview-status' ? '[ STANDBY ]' : '',
+        value: '0',
+        disabled: false,
+        hidden: false,
+        dataset: {},
+        style: {},
+        ownerDocument: null,
+        parentElement: null,
+        children,
+        classList: {
+          add: (...c) => c.forEach((cls) => classes.add(cls)),
+          remove: (...c) => c.forEach((cls) => classes.delete(cls)),
+          toggle: (c, force) => {
+            const next = force !== undefined ? Boolean(force) : !classes.has(c);
+            if (next) classes.add(c);
+            else classes.delete(c);
+            return next;
+          },
+          contains: (c) => classes.has(c)
+        },
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.get(k) || null; },
+        removeAttribute(k) { attrs.delete(k); },
+        hasAttribute(k) { return attrs.has(k); },
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type).push(fn);
+        },
+        removeEventListener(type, fn) {
+          const arr = listeners.get(type) || [];
+          const idx = arr.indexOf(fn);
+          if (idx >= 0) arr.splice(idx, 1);
+        },
+        dispatchEvent(evt) {
+          const arr = listeners.get(evt.type) || [];
+          for (const fn of [...arr]) fn(evt);
+          return true;
+        },
+        getBoundingClientRect: () => ({ width: 800, height: 600, top: 0, left: 0 }),
+        getContext: () => ({
+          setTransform: () => {},
+          clearRect: () => {},
+          beginPath: () => {},
+          arc: () => {},
+          fill: () => {},
+          stroke: () => {},
+          moveTo: () => {},
+          lineTo: () => {},
+          save: () => {},
+          restore: () => {},
+          clip: () => {},
+          createRadialGradient: () => ({ addColorStop: () => {} }),
+          fillText: () => {},
+          strokeText: () => {},
+          translate: () => {},
+          rotate: () => {},
+          closePath: () => {},
+          fillRect: () => {},
+          setLineDash: () => {},
+          measureText: () => ({ width: 0 }),
+          ellipse: () => {}
+        }),
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        appendChild(ch) {
+          children.push(ch);
+          ch.parentElement = el;
+          return ch;
+        },
+        append(...items) {
+          for (const item of items) {
+            if (item && typeof item === 'object') el.appendChild(item);
+            else el.appendChild({ textContent: String(item), parentElement: el });
+          }
+        }
+      };
+      return el;
+    }
+
+    for (const id of idMatches) {
+      elements.set(id, createMockEl(id, id === 'sky-canvas' ? 'canvas' : id.includes('toggle') ? 'button' : 'div'));
+    }
+
+    const cardinalMap = new Map();
+    for (const h of ['north', 'east', 'south', 'west']) {
+      const btn = createMockEl(`cardinal-${h}`, 'button');
+      btn.dataset = { heading: h };
+      btn.textContent = h[0].toUpperCase();
+      btn.disabled = true;
+      cardinalMap.set(h, btn);
+    }
+    const cardinalButtons = Array.from(cardinalMap.values());
+
+    const reticleControlsEl = elements.get('reticle-controls');
+    if (reticleControlsEl) {
+      reticleControlsEl.querySelectorAll = (sel) => {
+        if (sel.includes('[data-heading]')) return cardinalButtons;
+        return [];
+      };
+    }
+
+    const resetViewBtn = elements.get('reset-view');
+    assert.ok(resetViewBtn, '#reset-view element must exist');
+
+    const body = createMockEl('body', 'body');
+    const doc = {
+      defaultView: win,
+      body,
+      fonts: { ready: Promise.resolve() },
+      hidden: false,
+      getElementById: (id) => elements.get(id) || null,
+      querySelector: (sel) => {
+        if (sel.startsWith('#')) return elements.get(sel.slice(1)) || null;
+        return null;
+      },
+      querySelectorAll: (sel) => {
+        if (sel.includes('[data-heading]')) return cardinalButtons;
+        return [];
+      },
+      createElement: (tag) => createMockEl('', tag),
+      addEventListener(t, fn) {
+        if (!docListeners.has(t)) docListeners.set(t, new Set());
+        docListeners.get(t).add(fn);
+      },
+      removeEventListener(t, fn) {
+        docListeners.get(t)?.delete(fn);
+      },
+      dispatchEvent(evt) {
+        const set = docListeners.get(evt.type);
+        if (set) {
+          for (const fn of [...set]) fn(evt);
+        }
+        return true;
+      }
+    };
+    body.ownerDocument = doc;
+    win.document = doc;
+    for (const el of elements.values()) el.ownerDocument = doc;
+    for (const btn of cardinalButtons) btn.ownerDocument = doc;
+
+    const app = initApp(doc);
+
+    try {
+      // Verify buttons are enabled
+      for (const btn of cardinalButtons) {
+        assert.equal(btn.disabled, false, `cardinal button ${btn.dataset.heading} must be enabled on boot`);
+      }
+      assert.equal(resetViewBtn.disabled, false, '#reset-view must be enabled on boot');
+
+      // 1. Click East (90 deg)
+      dispatchedHeadings.length = 0;
+      cardinalMap.get('east').dispatchEvent({ type: 'click' });
+      assert.equal(app.sky.getHeading(), 90, 'heading must rotate to 90 degrees East');
+      assert.equal(dispatchedHeadings.length, 1);
+      assert.deepEqual(dispatchedHeadings[0], { headingDeg: 90, heading: 'east' });
+
+      // 2. Click South (180 deg)
+      dispatchedHeadings.length = 0;
+      cardinalMap.get('south').dispatchEvent({ type: 'click' });
+      assert.equal(app.sky.getHeading(), 180, 'heading must rotate to 180 degrees South');
+      assert.equal(dispatchedHeadings.length, 1);
+      assert.deepEqual(dispatchedHeadings[0], { headingDeg: 180, heading: 'south' });
+
+      // 3. Click West (270 deg)
+      dispatchedHeadings.length = 0;
+      cardinalMap.get('west').dispatchEvent({ type: 'click' });
+      assert.equal(app.sky.getHeading(), 270, 'heading must rotate to 270 degrees West');
+      assert.equal(dispatchedHeadings.length, 1);
+      assert.deepEqual(dispatchedHeadings[0], { headingDeg: 270, heading: 'west' });
+
+      // 4. Click North (0 deg)
+      dispatchedHeadings.length = 0;
+      cardinalMap.get('north').dispatchEvent({ type: 'click' });
+      assert.equal(app.sky.getHeading(), 0, 'heading must rotate to 0 degrees North');
+      assert.equal(dispatchedHeadings.length, 1);
+      assert.deepEqual(dispatchedHeadings[0], { headingDeg: 0, heading: 'north' });
+
+      // 5. Compass exit integration
+      app.sky.setCompassPose({ pitchDeg: 20, rollDeg: -10 });
+      assert.ok(app.sky.getCompassPose(), 'compass pose should be active');
+      cardinalMap.get('east').dispatchEvent({ type: 'click' });
+      assert.equal(app.sky.getCompassPose(), null, 'manual cardinal heading must exit compass mode');
+      assert.equal(app.sky.getHeading(), 90);
+
+      // 6. Reset View
+      dispatchedHeadings.length = 0;
+      resetViewBtn.dispatchEvent({ type: 'click' });
+      assert.equal(app.sky.getHeading(), 0, 'heading must reset to 0');
+      assert.equal(dispatchedHeadings.length, 1);
+      assert.deepEqual(dispatchedHeadings[0], { headingDeg: 0, heading: 'reset' });
+    } finally {
+      if (app && typeof app.destroy === 'function') app.destroy();
+    }
+  });
+});

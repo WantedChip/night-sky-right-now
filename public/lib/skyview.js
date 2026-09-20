@@ -2059,6 +2059,9 @@ export function createSkyView(canvas, hooks = {}) {
     if (heading === state.headingDeg) return;
     state.headingDeg = heading;
     markDirty();
+    if (typeof hooks.onHeadingChange === "function") {
+      hooks.onHeadingChange(heading);
+    }
   }
 
   function getHeading() {

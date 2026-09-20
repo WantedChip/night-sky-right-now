@@ -1109,7 +1109,7 @@ function createSkyViewController(doc, options = {}) {
   };
 
   const skyview = createSkyView(canvas, targetHooks);
-  const toggleButton = byId("sky-layers-toggle");
+  const toggleButton = byId("toggle-asterisms") || byId("sky-layers-toggle");
 
   let overlaysEnabled = readOverlayPreference(win.localStorage || {
     getItem: () => null,
@@ -1342,6 +1342,66 @@ function createSkyViewController(doc, options = {}) {
     toggleButton.addEventListener("click", onToggleClick);
   }
 
+  const CARDINAL_BEARINGS = {
+    north: 0,
+    east: 90,
+    south: 180,
+    west: 270
+  };
+
+  function dispatchHeadingChange(headingDeg, headingName) {
+    const detail = { headingDeg, heading: headingName };
+    const evt = typeof win.CustomEvent === "function"
+      ? new win.CustomEvent("headingchange", { detail })
+      : { type: "headingchange", detail };
+    try {
+      if (typeof win.dispatchEvent === "function") win.dispatchEvent(evt);
+    } catch {}
+    try {
+      if (typeof doc.dispatchEvent === "function" && doc !== win) doc.dispatchEvent(evt);
+    } catch {}
+  }
+
+  const cardinalControls = byId("reticle-controls");
+  const cardinalButtons = cardinalControls && typeof cardinalControls.querySelectorAll === "function"
+    ? Array.from(cardinalControls.querySelectorAll("[data-heading]"))
+    : (doc.querySelectorAll ? Array.from(doc.querySelectorAll(".cardinal-controls [data-heading], .reticle-controls [data-heading]")) : []);
+  const resetViewButton = byId("reset-view");
+
+  const cardinalListeners = [];
+  for (const btn of cardinalButtons) {
+    btn.disabled = false;
+    const headingKey = btn.dataset?.heading;
+    const bearing = CARDINAL_BEARINGS[headingKey];
+    if (Number.isFinite(bearing)) {
+      const listener = () => {
+        if (skyview.getCompassPose()) {
+          skyview.setCompassPose(null);
+        }
+        skyview.setHeading(bearing);
+        dispatchHeadingChange(bearing, headingKey);
+        announce(`Facing ${headingKey.charAt(0).toUpperCase() + headingKey.slice(1)}`);
+      };
+      btn.addEventListener("click", listener);
+      cardinalListeners.push([btn, listener]);
+    }
+  }
+
+  let resetViewListener = null;
+  if (resetViewButton) {
+    resetViewButton.disabled = false;
+    resetViewListener = () => {
+      if (skyview.getCompassPose()) {
+        skyview.setCompassPose(null);
+      }
+      skyview.clearSelection();
+      skyview.setHeading(0);
+      dispatchHeadingChange(0, "reset");
+      announce("Sky view reset to zenith");
+    };
+    resetViewButton.addEventListener("click", resetViewListener);
+  }
+
   function applyLocation(record) {
     if (!record || typeof record !== "object" ||
         !Number.isFinite(record.lat) || !Number.isFinite(record.lon)) {
@@ -1423,6 +1483,14 @@ function createSkyViewController(doc, options = {}) {
       }
       if (toggleButton && typeof toggleButton.removeEventListener === "function") {
         toggleButton.removeEventListener("click", onToggleClick);
+      }
+      for (const [btn, listener] of cardinalListeners) {
+        if (btn && typeof btn.removeEventListener === "function") {
+          btn.removeEventListener("click", listener);
+        }
+      }
+      if (resetViewButton && resetViewListener && typeof resetViewButton.removeEventListener === "function") {
+        resetViewButton.removeEventListener("click", resetViewListener);
       }
       if (typeof skyview.destroy === "function") skyview.destroy();
     }
