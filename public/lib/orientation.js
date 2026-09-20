@@ -4,7 +4,9 @@ export const ORIENTATION_UNSUPPORTED_MESSAGE =
   "Orientation sensor not available on this device. Drag canvas to explore.";
 export const ORIENTATION_DENIED_MESSAGE =
   "Sensor access denied. Enable in Safari settings or use touch drag.";
-export const STREAM_TIMEOUT_MS = 2500;
+export const ORIENTATION_UNAVAILABLE_MESSAGE =
+  "Orientation sensor unavailable on this device — manual cardinal buttons active.";
+export const STREAM_TIMEOUT_MS = 1500;
 export const TOAST_DURATION_MS = 4200;
 export const TOAST_LEAVE_MS = 220;
 export const MAX_VISIBLE_TOASTS = 3;
@@ -120,6 +122,7 @@ export function createOrientationController(doc, options = {}) {
   const state = { active: false, activating: false, streamTimer: null, destroyed: false };
   const emaFilter = { heading: null, pitch: null, roll: null };
   const liveToasts = [];
+  let hasReceivedHeading = false;
 
   function resetEmaFilter() {
     emaFilter.heading = null;
@@ -132,6 +135,25 @@ export function createOrientationController(doc, options = {}) {
     const smoothed = emaFilter[key] === null ? raw : smooth(emaFilter[key], raw);
     emaFilter[key] = smoothed;
     return smoothed;
+  }
+
+  function announceToLiveRegion(message) {
+    if (!message) return;
+    if (typeof opts.onAnnounce === "function") {
+      opts.onAnnounce(message);
+    }
+    const region = doc.getElementById ? doc.getElementById("a11y-live-region") : null;
+    if (region) {
+      region.textContent = message;
+    }
+  }
+
+  function notifySensorUnavailable(message = ORIENTATION_UNAVAILABLE_MESSAGE) {
+    showToast(message);
+    announceToLiveRegion(message);
+    if (typeof opts.onUnavailable === "function") {
+      opts.onUnavailable(message);
+    }
   }
 
   function showToast(message) {
@@ -163,12 +185,26 @@ export function createOrientationController(doc, options = {}) {
     }
   }
 
+  function handleTimeout() {
+    if (!state.active || state.destroyed) return;
+    deactivate();
+    notifySensorUnavailable(opts.unavailableMessage || ORIENTATION_UNAVAILABLE_MESSAGE);
+  }
+
   function handleSensorEvent(event) {
     if (!state.active || state.destroyed) return;
+    if (event && event.alpha === null && !Number.isFinite(event.webkitCompassHeading)) {
+      handleTimeout();
+      return;
+    }
     const rawHeading = readDeviceAlphaHeading(event);
     const rawPitch = clampElevationPitch(event ? event.beta : null);
     const rawRoll = clampRollDegrees(event ? event.gamma : null);
     if (rawHeading === null && rawPitch === null && rawRoll === null) return;
+    if (rawHeading === null && !hasReceivedHeading) {
+      return;
+    }
+    hasReceivedHeading = true;
     cancelStreamWatchdog();
     onReading({
       alphaHeadingDeg: dampChannel("heading", rawHeading, emaSmoothAngle),
@@ -182,9 +218,7 @@ export function createOrientationController(doc, options = {}) {
     if (!(streamTimeoutMs > 0)) return;
     state.streamTimer = win.setTimeout(() => {
       state.streamTimer = null;
-      if (!state.active || state.destroyed) return;
-      deactivate();
-      showToast(ORIENTATION_UNSUPPORTED_MESSAGE);
+      handleTimeout();
     }, streamTimeoutMs);
   }
 
@@ -203,6 +237,7 @@ export function createOrientationController(doc, options = {}) {
   function activate() {
     if (state.active || state.destroyed) return;
     state.active = true;
+    hasReceivedHeading = false;
     resetEmaFilter();
     win.addEventListener("deviceorientation", handleSensorEvent);
     win.addEventListener("deviceorientationabsolute", handleSensorEvent);
@@ -213,6 +248,7 @@ export function createOrientationController(doc, options = {}) {
   function deactivate() {
     if (!state.active) return;
     state.active = false;
+    hasReceivedHeading = false;
     win.removeEventListener("deviceorientation", handleSensorEvent);
     win.removeEventListener("deviceorientationabsolute", handleSensorEvent);
     cancelStreamWatchdog();
@@ -228,23 +264,26 @@ export function createOrientationController(doc, options = {}) {
       return;
     }
     if (!isDeviceOrientationSupported(win)) {
-      showToast(ORIENTATION_UNSUPPORTED_MESSAGE);
+      notifySensorUnavailable(ORIENTATION_UNSUPPORTED_MESSAGE);
       return;
     }
-    if (requestsPermission(win)) {
+    const EventCtor =
+      win?.DeviceOrientationEvent ||
+      (typeof DeviceOrientationEvent !== "undefined" ? DeviceOrientationEvent : undefined);
+    if (EventCtor && typeof EventCtor.requestPermission === "function") {
       state.activating = true;
       button.disabled = true;
       let outcome = "";
       try {
-        outcome = await win.DeviceOrientationEvent.requestPermission();
+        outcome = await EventCtor.requestPermission();
       } catch {
-        outcome = "";
+        outcome = "denied";
       }
       state.activating = false;
       button.disabled = false;
       if (String(outcome).toLowerCase() !== "granted") {
-        showToast(ORIENTATION_DENIED_MESSAGE);
-        return;
+        notifySensorUnavailable(opts.deniedMessage || ORIENTATION_DENIED_MESSAGE);
+        return false;
       }
     }
     activate();
@@ -286,6 +325,7 @@ export function createOrientationController(doc, options = {}) {
     isActive: () => state.active,
     activate,
     deactivate,
+    notifySensorUnavailable,
     destroy
   };
 }

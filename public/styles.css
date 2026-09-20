@@ -2146,6 +2146,49 @@ main > .empty-note {
   background-color: color-mix(in srgb, var(--color-aurora-cyan) 12%, var(--color-surface-active));
 }
 
+#look-up-trigger.is-active,
+#look-up-trigger[aria-pressed="true"] {
+  color: var(--color-aurora-cyan);
+  border-color: color-mix(in srgb, var(--color-aurora-cyan) 60%, var(--color-border-subtle));
+  background-color: color-mix(in srgb, var(--color-aurora-cyan) 16%, var(--color-surface-active));
+  box-shadow: 0 0 12px color-mix(in srgb, var(--color-aurora-cyan) 25%, transparent);
+}
+
+#look-up-trigger .icon {
+  transition: transform var(--motion-fast) var(--motion-ease-out), color var(--motion-fast) var(--motion-ease-out);
+}
+
+#look-up-trigger.is-active .icon,
+#look-up-trigger[aria-pressed="true"] .icon {
+  color: var(--color-aurora-cyan);
+  filter: drop-shadow(0 0 4px var(--color-aurora-cyan));
+  transform: rotate(45deg);
+}
+
+#look-up-trigger.is-active .icon path,
+#look-up-trigger[aria-pressed="true"] .icon path {
+  fill: currentColor;
+}
+
+body.scotopic-mode #look-up-trigger.is-active,
+body.scotopic-mode #look-up-trigger[aria-pressed="true"] {
+  color: var(--color-text-primary);
+  border-color: var(--color-border-focus);
+  background-color: var(--color-surface-active);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--color-accent-aurora, #FF4D4D) 25%, transparent);
+}
+
+body.scotopic-mode #look-up-trigger.is-active .icon,
+body.scotopic-mode #look-up-trigger[aria-pressed="true"] .icon {
+  color: var(--color-text-primary);
+  filter: drop-shadow(0 0 4px var(--color-accent-aurora, #FF4D4D));
+}
+
+body.scotopic-mode #look-up-trigger.is-active .icon path,
+body.scotopic-mode #look-up-trigger[aria-pressed="true"] .icon path {
+  fill: currentColor;
+}
+
 .toast-container {
   position: fixed;
   left: 50%;

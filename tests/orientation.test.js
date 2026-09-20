@@ -6,6 +6,7 @@ import {
   COMPASS_ACTIVE_LABEL,
   ORIENTATION_UNSUPPORTED_MESSAGE,
   ORIENTATION_DENIED_MESSAGE,
+  ORIENTATION_UNAVAILABLE_MESSAGE,
   STREAM_TIMEOUT_MS,
   TOAST_DURATION_MS,
   MAX_VISIBLE_TOASTS,
@@ -142,6 +143,7 @@ function createEnvironment({ deviceOrientationEvent, maxTouchPoints } = {}, opti
   const label = createElementStub("span");
   label.textContent = COMPASS_BUTTON_LABEL;
   const toastContainer = createToastContainerStub();
+  const liveRegion = createElementStub("div");
   const doc = {
     defaultView: win,
     getElementById: (id) =>
@@ -151,7 +153,9 @@ function createEnvironment({ deviceOrientationEvent, maxTouchPoints } = {}, opti
           ? label
           : id === "toast-container"
             ? toastContainer
-            : null,
+            : id === "a11y-live-region"
+              ? liveRegion
+              : null,
     createElement: (tag) => createElementStub(tag)
   };
   const readings = [];
@@ -161,7 +165,7 @@ function createEnvironment({ deviceOrientationEvent, maxTouchPoints } = {}, opti
     toastLeaveMs: 5,
     ...options
   };
-  return { win, button, label, toastContainer, doc, readings, controllerOptions };
+  return { win, button, label, toastContainer, liveRegion, doc, readings, controllerOptions };
 }
 
 test("orientation copy and constants are pinned to the phase contract", () => {
@@ -175,7 +179,11 @@ test("orientation copy and constants are pinned to the phase contract", () => {
     ORIENTATION_DENIED_MESSAGE,
     "Sensor access denied. Enable in Safari settings or use touch drag."
   );
-  assert.equal(STREAM_TIMEOUT_MS, 2500);
+  assert.equal(
+    ORIENTATION_UNAVAILABLE_MESSAGE,
+    "Orientation sensor unavailable on this device — manual cardinal buttons active."
+  );
+  assert.equal(STREAM_TIMEOUT_MS, 1500);
   assert.equal(TOAST_DURATION_MS, 4200);
   assert.equal(MAX_VISIBLE_TOASTS, 3);
 });
@@ -405,7 +413,7 @@ test("repeated clicks while the permission dialog is pending are ignored", async
   controller.destroy();
 });
 
-test("silent sensors deactivate via watchdog with the unsupported toast", async () => {
+test("silent sensors deactivate via watchdog with the polite unavailable toast and live a11y announcement", async () => {
   const env = createEnvironment(
     { deviceOrientationEvent: {} },
     { streamTimeoutMs: 20, toastDurationMs: 500 }
@@ -420,7 +428,8 @@ test("silent sensors deactivate via watchdog with the unsupported toast", async 
   assert.equal(controller.isActive(), false);
   assert.equal(env.button.getAttribute("aria-pressed"), "false");
   assert.equal(env.toastContainer.childElementCount, 1);
-  assert.equal(env.toastContainer.__children[0].textContent, ORIENTATION_UNSUPPORTED_MESSAGE);
+  assert.equal(env.toastContainer.__children[0].textContent, ORIENTATION_UNAVAILABLE_MESSAGE);
+  assert.equal(env.liveRegion.textContent, ORIENTATION_UNAVAILABLE_MESSAGE);
   assert.equal(env.readings[env.readings.length - 1], null);
   controller.destroy();
 });
@@ -594,3 +603,168 @@ test("the EMA filter state resets between activations so re-entry starts undampe
 
   controller.destroy();
 });
+
+test("null alpha sensor event immediately disengages sensor mode and announces polite guidance to live region and HUD", async () => {
+  const env = createEnvironment({ deviceOrientationEvent: {} }, { streamTimeoutMs: 1500 });
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  env.button.fire("click");
+  assert.equal(controller.isActive(), true);
+  assert.equal(env.button.getAttribute("aria-pressed"), "true");
+  assert.ok(env.button.__classes.has("is-active"));
+
+  // Fire deviceorientation with explicit null alpha (hardware lacks orientation sensor)
+  env.win.dispatch("deviceorientation", { alpha: null, beta: 20, gamma: 10 });
+  await delay(10);
+
+  assert.equal(controller.isActive(), false);
+  assert.equal(env.button.getAttribute("aria-pressed"), "false");
+  assert.ok(!env.button.__classes.has("is-active"));
+  assert.equal(env.label.textContent, COMPASS_BUTTON_LABEL);
+  assert.equal(env.toastContainer.childElementCount, 1);
+  assert.equal(env.toastContainer.__children[0].textContent, ORIENTATION_UNAVAILABLE_MESSAGE);
+  assert.equal(env.liveRegion.textContent, ORIENTATION_UNAVAILABLE_MESSAGE);
+  assert.equal(env.readings[env.readings.length - 1], null);
+
+  controller.destroy();
+});
+
+test("sensor events with missing heading data time out gracefully (null alpha data timeout)", async () => {
+  const env = createEnvironment(
+    { deviceOrientationEvent: {} },
+    { streamTimeoutMs: 25, toastDurationMs: 500 }
+  );
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  env.button.fire("click");
+  assert.equal(controller.isActive(), true);
+
+  // Stream accelerometer-only data without absolute heading or webkitCompassHeading
+  env.win.dispatch("deviceorientation", { beta: 45, gamma: 10 });
+  await delay(10);
+  // Still active before timeout
+  assert.equal(controller.isActive(), true);
+
+  // Allow stream watchdog timeout to elapse
+  await delay(30);
+
+  assert.equal(controller.isActive(), false);
+  assert.equal(env.button.getAttribute("aria-pressed"), "false");
+  assert.ok(!env.button.__classes.has("is-active"));
+  assert.equal(env.toastContainer.childElementCount, 1);
+  assert.equal(env.toastContainer.__children[0].textContent, ORIENTATION_UNAVAILABLE_MESSAGE);
+  assert.equal(env.liveRegion.textContent, ORIENTATION_UNAVAILABLE_MESSAGE);
+
+  controller.destroy();
+});
+
+test("iOS permission grant updates aria-pressed and active icon state, streaming live angles", async () => {
+  let permissionRequested = false;
+  const fakePermissionApi = class {
+    static requestPermission() {
+      permissionRequested = true;
+      return Promise.resolve("granted");
+    }
+  };
+  const env = createEnvironment({ deviceOrientationEvent: fakePermissionApi });
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  assert.equal(env.button.getAttribute("aria-pressed"), "false");
+  assert.ok(!env.button.__classes.has("is-active"));
+
+  env.button.fire("click");
+  assert.equal(permissionRequested, true);
+  await delay(5);
+
+  assert.equal(controller.isActive(), true);
+  assert.equal(env.button.getAttribute("aria-pressed"), "true");
+  assert.ok(env.button.__classes.has("is-active"));
+  assert.equal(env.label.textContent, COMPASS_ACTIVE_LABEL);
+
+  env.win.dispatch("deviceorientation", { webkitCompassHeading: 90, beta: 60 });
+  await delay(5);
+  assert.deepEqual(env.readings[0], { alphaHeadingDeg: 270, pitchDeg: 30, rollDeg: null });
+
+  controller.destroy();
+});
+
+test("iOS permission denial displays guidance copy, announces to live region, and keeps button dormant", async () => {
+  const fakePermissionApi = class {
+    static requestPermission() {
+      return Promise.resolve("denied");
+    }
+  };
+  const env = createEnvironment({ deviceOrientationEvent: fakePermissionApi });
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  env.button.fire("click");
+  await delay(5);
+
+  assert.equal(controller.isActive(), false);
+  assert.equal(env.button.getAttribute("aria-pressed"), "false");
+  assert.ok(!env.button.__classes.has("is-active"));
+  assert.equal(env.label.textContent, COMPASS_BUTTON_LABEL);
+  assert.equal(env.toastContainer.childElementCount, 1);
+  assert.equal(env.toastContainer.__children[0].textContent, ORIENTATION_DENIED_MESSAGE);
+  assert.equal(env.liveRegion.textContent, ORIENTATION_DENIED_MESSAGE);
+
+  controller.destroy();
+});
+
+test("iOS permission rejection catches error, announces guidance to live region and displays toast", async () => {
+  const fakePermissionApi = class {
+    static requestPermission() {
+      return Promise.reject(new Error("User denied permission"));
+    }
+  };
+  const env = createEnvironment({ deviceOrientationEvent: fakePermissionApi });
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  env.button.fire("click");
+  await delay(5);
+
+  assert.equal(controller.isActive(), false);
+  assert.equal(env.toastContainer.childElementCount, 1);
+  assert.equal(env.toastContainer.__children[0].textContent, ORIENTATION_DENIED_MESSAGE);
+  assert.equal(env.liveRegion.textContent, ORIENTATION_DENIED_MESSAGE);
+
+  controller.destroy();
+});
+
+test("notifySensorUnavailable helper displays visual toast and announces to live a11y region", () => {
+  const env = createEnvironment({});
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  controller.notifySensorUnavailable("Orientation permission was denied.");
+  assert.equal(env.toastContainer.childElementCount, 1);
+  assert.equal(env.toastContainer.__children[0].textContent, "Orientation permission was denied.");
+  assert.equal(env.liveRegion.textContent, "Orientation permission was denied.");
+
+  controller.destroy();
+});
+
+test("manual cardinal controls exit compass orientation mode and restore dormant button state", async () => {
+  const env = createEnvironment({ deviceOrientationEvent: {} }, { streamTimeoutMs: 500 });
+  const controller = createOrientationController(env.doc, env.controllerOptions);
+
+  env.button.fire("click");
+  env.win.dispatch("deviceorientationabsolute", { absolute: true, alpha: 180, beta: 90 });
+  await delay(5);
+
+  assert.equal(controller.isActive(), true);
+  assert.equal(env.button.getAttribute("aria-pressed"), "true");
+  assert.ok(env.button.__classes.has("is-active"));
+
+  // Simulate manual cardinal button click triggering deactivate()
+  controller.deactivate();
+
+  assert.equal(controller.isActive(), false);
+  assert.equal(env.button.getAttribute("aria-pressed"), "false");
+  assert.ok(!env.button.__classes.has("is-active"));
+  assert.equal(env.label.textContent, COMPASS_BUTTON_LABEL);
+  assert.equal(env.win.listenerCount("deviceorientation"), 0);
+  assert.equal(env.win.listenerCount("deviceorientationabsolute"), 0);
+
+  controller.destroy();
+});
+

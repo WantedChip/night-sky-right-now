@@ -1569,10 +1569,13 @@ function bootstrapSkyClarity(doc, getTime) {
   return { card: createSkyClarityCard({ doc, feed, getTime }), feed };
 }
 
-function bootstrapOrientation(doc, skyView) {
+function bootstrapOrientation(doc, skyView, options = {}) {
   if (!skyView || !doc.getElementById("look-up-trigger")) return null;
+  const win = doc.defaultView || (typeof window !== "undefined" ? window : globalThis);
   let headingBeforeCompass = null;
+  const opts = options || {};
   return createOrientationController(doc, {
+    onAnnounce: (message) => announceToRegion(doc, win, message),
     onReading(reading) {
       if (reading) {
         if (headingBeforeCompass === null) headingBeforeCompass = skyView.getHeading();
@@ -1591,7 +1594,8 @@ function bootstrapOrientation(doc, skyView) {
         skyView.setHeading(headingBeforeCompass);
         headingBeforeCompass = null;
       }
-    }
+    },
+    ...opts
   });
 }
 
@@ -1934,7 +1938,11 @@ export function initApp(doc = document, options = {}) {
   if (timeControl && sky && typeof sky.setSimulating === "function") {
     sky.setSimulating(Boolean(timeControl.isSimulating()));
   }
-  const orientation = bootstrapOrientation(doc, sky);
+  const orientation = bootstrapOrientation(
+    doc,
+    sky,
+    opts.orientation && typeof opts.orientation === "object" ? opts.orientation : {}
+  );
   if (sky && typeof sky.setOnCompassExit === "function") {
     sky.setOnCompassExit(() => {
       if (orientation) orientation.deactivate();
