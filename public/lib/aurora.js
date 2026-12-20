@@ -1,10 +1,17 @@
 import { loadStoredLocation } from "./location.js";
 import { composeRetryCountdownBadge, fetchWithRetry } from "./network.js";
+import { WORLD_COASTLINES } from "./satellites.js";
 
 export const KP_ENDPOINT =
   "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json";
 export const OVATION_ENDPOINT =
   "https://services.swpc.noaa.gov/json/ovation_aurora_latest.json";
+export const KP_FORECAST_ENDPOINT =
+  "https://services.swpc.noaa.gov/products/noaa-planetary-k-index-forecast.json";
+export const RTSW_MAG_ENDPOINT =
+  "https://services.swpc.noaa.gov/json/rtsw/rtsw_mag_1m.json";
+export const RTSW_WIND_ENDPOINT =
+  "https://services.swpc.noaa.gov/json/rtsw/rtsw_wind_1m.json";
 export const AURORA_TTL_MS = 15 * 60 * 1000;
 export const AURORA_STORAGE_KEY = "nightsky_aurora_data";
 export const AURORA_FETCH_TIMEOUT_MS = 8000;
@@ -15,7 +22,7 @@ export const ODDS_WINDOW_LAT_DEG = 3;
 export const ODDS_WINDOW_LON_DEG = 10;
 
 const NAIVE_UTC_TIMESTAMP =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/;
+  /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/;
 
 const STORM_BANDS = [
   { minKp: 9, code: "g5", level: 5, label: "G5 Extreme Storm", badge: "[ G5 EXTREME STORM ]", short: "G5 EXTREME", alert: true },
@@ -32,7 +39,7 @@ const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "S
 function parseNoaaTimestamp(value) {
   if (typeof value !== "string") return NaN;
   const trimmed = value.trim();
-  if (NAIVE_UTC_TIMESTAMP.test(trimmed)) return Date.parse(`${trimmed}Z`);
+  if (NAIVE_UTC_TIMESTAMP.test(trimmed)) return Date.parse(`${trimmed.replace(" ", "T")}Z`);
   return Date.parse(trimmed);
 }
 
@@ -360,9 +367,125 @@ export function createAuroraFeed({
   return { getSpaceWeather };
 }
 
+export function parseSolarWindMag(payload) {
+  if (!Array.isArray(payload) || payload.length === 0) return null;
+  for (let i = payload.length - 1; i >= 0; i--) {
+    const row = payload[i];
+    if (!row || typeof row !== "object") continue;
+    const bz = Number(row.bz_gsm);
+    const bt = Number(row.bt);
+    if (Number.isFinite(bz) && Number.isFinite(bt)) {
+      const ms = parseNoaaTimestamp(row.time_tag);
+      return {
+        bzGsm: Math.round(bz * 10) / 10,
+        bt: Math.round(bt * 10) / 10,
+        time: Number.isFinite(ms) ? new Date(ms) : null
+      };
+    }
+  }
+  return null;
+}
+
+export function parseSolarWindPlasma(payload) {
+  if (!Array.isArray(payload) || payload.length === 0) return null;
+  for (let i = payload.length - 1; i >= 0; i--) {
+    const row = payload[i];
+    if (!row || typeof row !== "object") continue;
+    const speed = Number(row.proton_speed);
+    const density = Number(row.proton_density);
+    if (Number.isFinite(speed) && speed > 0) {
+      const ms = parseNoaaTimestamp(row.time_tag);
+      return {
+        speedKms: Math.round(speed),
+        density: Number.isFinite(density) ? Math.round(density * 10) / 10 : null,
+        time: Number.isFinite(ms) ? new Date(ms) : null
+      };
+    }
+  }
+  return null;
+}
+
+export function paintOvationOvalMap(ctx, width, height, coordinates, observer = null, isScotopic = false) {
+  if (!ctx || typeof ctx.clearRect !== "function") return false;
+  ctx.clearRect(0, 0, width, height);
+  ctx.save();
+  ctx.fillStyle = isScotopic ? "#120406" : "#0b101b";
+  ctx.fillRect(0, 0, width, height);
+  ctx.strokeStyle = isScotopic ? "rgba(180, 60, 60, 0.3)" : "rgba(120, 145, 190, 0.25)";
+  ctx.lineWidth = 0.8;
+  for (const outline of WORLD_COASTLINES) {
+    ctx.beginPath();
+    for (let i = 0; i < outline.length; i += 2) {
+      const x = ((outline[i] + 180) / 360) * width;
+      const y = ((90 - outline[i + 1]) / 180) * height;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.stroke();
+  }
+  if (Array.isArray(coordinates)) {
+    for (const cell of coordinates) {
+      if (!Array.isArray(cell) || cell.length < 3) continue;
+      const prob = cell[2];
+      if (prob < 10) continue;
+      const lon = cell[0] > 180 ? cell[0] - 360 : cell[0];
+      const lat = cell[1];
+      const x = ((lon + 180) / 360) * width;
+      const y = ((90 - lat) / 180) * height;
+      const alpha = Math.min(0.85, prob / 100);
+      if (isScotopic) {
+        ctx.fillStyle = `rgba(255, 80, 80, ${alpha.toFixed(2)})`;
+      } else if (prob >= 60) {
+        ctx.fillStyle = `rgba(255, 180, 64, ${alpha.toFixed(2)})`;
+      } else {
+        ctx.fillStyle = `rgba(46, 230, 140, ${alpha.toFixed(2)})`;
+      }
+      ctx.fillRect(x - 1, y - 1, 2.6, 2.6);
+    }
+  }
+  if (observer && Number.isFinite(observer.lat) && Number.isFinite(observer.lon)) {
+    const ox = ((observer.lon + 180) / 360) * width;
+    const oy = ((90 - observer.lat) / 180) * height;
+    ctx.beginPath();
+    ctx.arc(ox, oy, 3.5, 0, Math.PI * 2);
+    ctx.fillStyle = isScotopic ? "#ff9999" : "#f5c65c";
+    ctx.fill();
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = isScotopic ? "#330808" : "#080a10";
+    ctx.stroke();
+  }
+  ctx.restore();
+  return true;
+}
+
+export function createSolarWindForecastFeed({ fetchImpl, now = () => Date.now(), retry = null } = {}) {
+  const fetchJson = createFetchJson(fetchImpl, retry);
+  let cache = null;
+  const TTL_MS = 10 * 60 * 1000;
+  return {
+    async getProTelemetry() {
+      if (cache && now() - cache.fetchedAt < TTL_MS) return cache;
+      if (!fetchJson) return null;
+      const outcomes = await Promise.allSettled([
+        fetchJson(RTSW_MAG_ENDPOINT),
+        fetchJson(RTSW_WIND_ENDPOINT),
+        fetchJson(KP_FORECAST_ENDPOINT)
+      ]);
+      const mag = outcomes[0].status === "fulfilled" ? parseSolarWindMag(outcomes[0].value) : null;
+      const plasma = outcomes[1].status === "fulfilled" ? parseSolarWindPlasma(outcomes[1].value) : null;
+      const forecast = outcomes[2].status === "fulfilled" ? parseKpIndex(outcomes[2].value) : [];
+      if (!mag && !plasma && !forecast.length) return cache;
+      cache = { fetchedAt: now(), mag, plasma, forecast };
+      return cache;
+    }
+  };
+}
+
 export function createSpaceWeatherCard({
   doc,
   feed,
+  proFeed = null,
   pollMs = AURORA_POLL_MS,
   getTime = () => new Date(),
   retryAfterFailureMs = AURORA_RETRY_MS
@@ -380,13 +503,17 @@ export function createSpaceWeatherCard({
     strip: byId("kp-strip")
   };
   if (Object.values(els).some((el) => !el)) return null;
+  const solarWindEl = byId("solar-wind-strip");
+  const kpChartEl = byId("kp-forecast-chart");
+  const ovalCanvas = byId("aurora-oval-map");
+  const ovalCtx = ovalCanvas && typeof ovalCanvas.getContext === "function" ? ovalCanvas.getContext("2d") : null;
 
   const standby = new Map();
   for (const [key, el] of Object.entries(els)) {
     standby.set(key, el.textContent);
   }
 
-  const state = { observer: null, data: null };
+  const state = { observer: null, data: null, destroyed: false };
 
   let retryTimerId = null;
 
@@ -447,6 +574,48 @@ export function createSpaceWeatherCard({
       oddsPercent: odds,
       forecastTime: data.forecastTime
     });
+    if (ovalCtx && data.coordinates) {
+      const isScotopic = Boolean(doc?.body?.classList?.contains?.("scotopic-mode"));
+      paintOvationOvalMap(
+        ovalCtx,
+        ovalCanvas.width || 360,
+        ovalCanvas.height || 180,
+        data.coordinates,
+        state.observer,
+        isScotopic
+      );
+    }
+  }
+
+  function renderPro(pro) {
+    if (!pro) return;
+    if (solarWindEl) {
+      const parts = [];
+      if (pro.mag) {
+        const bzAlert = pro.mag.bzGsm <= -5 ? " (SOUTHWARD WATCH)" : "";
+        parts.push(`BZ ${pro.mag.bzGsm > 0 ? "+" : ""}${pro.mag.bzGsm} nT${bzAlert}`);
+        parts.push(`BT ${pro.mag.bt} nT`);
+      }
+      if (pro.plasma) {
+        parts.push(`WIND ${pro.plasma.speedKms} KM/S`);
+        if (Number.isFinite(pro.plasma.density)) parts.push(`DENSITY ${pro.plasma.density}/cm\u00B3`);
+      }
+      solarWindEl.textContent = parts.length ? parts.join(" \u00B7 ") : "BZ \u2014 \u00B7 BT \u2014 \u00B7 WIND \u2014";
+    }
+    if (kpChartEl && Array.isArray(pro.forecast) && pro.forecast.length && typeof doc.createElement === "function") {
+      kpChartEl.textContent = "";
+      const upcoming = pro.forecast.slice(-16);
+      for (const entry of upcoming) {
+        const bar = doc.createElement("span");
+        const storm = classifyStorm(entry.kp);
+        bar.className = `kp-bar${storm ? ` is-${storm.code}` : ""}`;
+        bar.style.height = `${Math.max(10, Math.round((entry.kp / 9) * 100))}%`;
+        const lbl = `${formatUtcDayClock(entry.time)}: Kp ${entry.kp.toFixed(1)}`;
+        bar.setAttribute("title", lbl);
+        bar.setAttribute("aria-label", lbl);
+        kpChartEl.appendChild(bar);
+      }
+    }
   }
 
   function renderUnavailable() {
@@ -467,17 +636,30 @@ export function createSpaceWeatherCard({
   }
 
   function refresh() {
+    if (state.destroyed) return;
     clearRetryTimer();
     feed
       .getSpaceWeather()
       .then((data) => {
+        if (state.destroyed) return;
         state.data = data;
         render(data);
       })
       .catch(() => {
+        if (state.destroyed) return;
         renderUnavailable();
         armRetry();
       });
+    if (proFeed) {
+      proFeed
+        .getProTelemetry()
+        .then((pro) => {
+          if (state.destroyed || !pro) return;
+          renderPro(pro);
+        })
+        .catch(() => {
+        });
+    }
   }
 
   function applyLocation(record) {
@@ -513,6 +695,7 @@ export function createSpaceWeatherCard({
     refresh,
     applyLocation,
     destroy() {
+      state.destroyed = true;
       clearRetryTimer();
       win.clearInterval(intervalId);
       win.removeEventListener("locationchange", onLocationChange);

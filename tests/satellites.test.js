@@ -995,29 +995,29 @@ test('planner requires its full element set', () => {
 
 const CSS_LINE1 = '1 48274U 21035A   26234.46683157  .00014340  00000+0  18184-3 0  9999';
 const CSS_LINE2 = '2 48274  41.4688 279.6646 0001556 255.0784 104.9883 15.59157790303510';
-const STARLINK_LINE1 = '1 48582U 21041AF  26234.66668981  .00242954  00000+0  18962-2 0  9995';
-const STARLINK_LINE2 = '2 48582  53.0512  41.2794 0003335 326.9144 258.5731 15.70404275  5949';
+const STARLINK_LINE1 = '1 44723U 19074L   26354.12759531  .00030560  00000+0  58433-3 0  9993';
+const STARLINK_LINE2 = '2 44723  53.0398 271.0335 0002947  82.5660 277.5682 15.47845121392829';
 
 function fleetTleProvider(satId) {
   if (satId === ISS_SATID) return { satId, name: 'ISS (ZARYA)', line1: ISS_LINE1, line2: ISS_LINE2 };
   if (satId === TIANGONG_SATID) return { satId, name: 'CSS (TIANHE)', line1: CSS_LINE1, line2: CSS_LINE2 };
-  if (satId === 48582) return { satId, name: 'STARLINK-2236', line1: STARLINK_LINE1, line2: STARLINK_LINE2 };
+  if (satId === 44723) return { satId, name: 'STARLINK-1017', line1: STARLINK_LINE1, line2: STARLINK_LINE2 };
   return null;
 }
 
 test('fleet constants pin the tracked spacecraft roster and brightness threshold', () => {
   assert.equal(TIANGONG_SATID, 48274);
-  assert.deepEqual(STARLINK_SATIDS, [48582, 49139, 51986, 52579, 56127]);
+  assert.deepEqual(STARLINK_SATIDS, [44723, 49134, 51986, 54820, 56127]);
   assert.equal(PASS_NAKED_EYE_MAG, 3.5);
   assert.equal(FLEET_MAX_PASSES_PER_TARGET, 12);
-  assert.deepEqual(SATELLITE_FLEET.map((entry) => entry.key), ['iss', 'tiangong', 'starlink']);
+  assert.deepEqual(SATELLITE_FLEET.map((entry) => entry.key), ['iss', 'tiangong', 'hst', 'starlink']);
   assert.deepEqual(
     SATELLITE_FLEET.map((entry) => entry.label),
-    ['ISS (Zarya)', 'Tiangong (CSS)', 'Bright Starlink Passes']
+    ['ISS (Zarya)', 'Tiangong (CSS)', 'Hubble (HST)', 'Bright Starlink Passes']
   );
   assert.deepEqual(
     SATELLITE_FLEET.flatMap((entry) => entry.satIds).sort((a, b) => a - b),
-    [25544, 48274, ...STARLINK_SATIDS].sort((a, b) => a - b)
+    [20580, 25544, 48274, ...STARLINK_SATIDS].sort((a, b) => a - b)
   );
 });
 
@@ -1313,7 +1313,7 @@ test('satellite fleet controller switches targets, filters bright passes and wir
   env.els.button.listeners.click[0]();
   const shown = toggles[toggles.length - 1];
   assert.ok(shown, 'trajectory payload emitted');
-  assert.equal(shown.satId, 48582);
+  assert.equal(shown.satId, 44723);
   assert.match(shown.name, /^STARLINK-/);
   assert.ok(Array.isArray(shown.track) && shown.track.length >= 2,
     'payload carries the selected pass trajectory');

@@ -756,3 +756,29 @@ test("space weather card requires its full element set and skips hidden-tab tick
   assert.equal(fetchCount, baseline + 1, "visible tab resumes polling");
   card.destroy();
 });
+
+test("parseKpIndex treats space-separated NOAA naive timestamps as UTC", () => {
+  const entries = parseKpIndex([
+    ["time_tag", "Kp", "a_running", "station_count"],
+    ["2026-12-20 12:00:00.000", "3.33", "18", "8"]
+  ]);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].time.toISOString(), "2026-12-20T12:00:00.000Z");
+  assert.equal(entries[0].kp, 3.33);
+});
+
+test("space weather card ignores in-flight failure after destroy without arming retry", async () => {
+  const env = createCardEnvironment();
+  let rejectWeather;
+  const card = createSpaceWeatherCard({
+    doc: env.doc,
+    feed: {
+      getSpaceWeather: () => new Promise((_, reject) => { rejectWeather = reject; })
+    },
+    pollMs: 60000
+  });
+  card.destroy();
+  rejectWeather(new Error("offline"));
+  await flush();
+  assert.equal(env.timeouts.length, 0, "failed fetch resolving after destroy must not arm retry timer");
+});

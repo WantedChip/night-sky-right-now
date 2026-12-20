@@ -10,11 +10,12 @@ const TLE_SOURCES = ["celestrak", "seed"];
 export const TRACKED_TARGETS = [
   { satId: 25544, name: "ISS (ZARYA)" },
   { satId: 48274, name: "CSS (TIANHE)" },
-  { satId: 48582, name: "STARLINK-2236" },
-  { satId: 49139, name: "STARLINK-3057" },
+  { satId: 20580, name: "HST" },
+  { satId: 44723, name: "STARLINK-1017" },
+  { satId: 49134, name: "STARLINK-3078" },
   { satId: 51986, name: "STARLINK-3645" },
-  { satId: 52579, name: "STARLINK-3893" },
-  { satId: 56127, name: "STARLINK-5811" }
+  { satId: 54820, name: "STARLINK-5382" },
+  { satId: 56127, name: "STARLINK-6104" }
 ];
 
 function toFiniteOrNull(value) {

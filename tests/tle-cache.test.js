@@ -320,7 +320,7 @@ test('getTracked batches every tracked target with per-target outcomes', async (
     storage, fetchImpl, now: () => NOW, seedCatalog, retry: { sleep: async () => {} }
   });
   const results = await cache.getTracked();
-  assert.equal(results.length, 7);
+  assert.equal(results.length, 8);
   assert.equal(results[0].satId, 25544);
   assert.equal(results[0].tle.fresh, true, 'ISS fetched live');
   assert.equal(results[1].tle.source, 'seed', 'Tiangong served from seed after failure');
@@ -366,7 +366,7 @@ test('fallback-tle.json artifact is valid, checksum-clean and SGP4-loadable', as
   assert.equal(new Set(parsed.targets.map((t) => t.satId)).size, parsed.targets.length, 'satIds must be unique');
 
   const generated = Date.parse(`${payload.generated}T00:00:00Z`);
-  assert.ok(Number.isFinite(generated) && generated <= NOW + 24 * HOUR, 'generated date must be sane');
+  assert.ok(Number.isFinite(generated) && generated >= Date.parse('2026-01-01T00:00:00Z') && generated <= Date.now() + 24 * HOUR, 'generated date must be sane');
 
   for (const target of parsed.targets) {
     const rec = satellite.twoline2satrec(target.line1, target.line2);

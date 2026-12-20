@@ -13,6 +13,7 @@ import {
 } from "./vendor/satellite.js";
 import { loadStoredLocation } from "./location.js";
 import { validateTleLines, TRACKED_TARGETS, defaultTargetName } from "./tle-cache.js";
+import { buildIcsCalendarEvent, downloadIcsFile } from "./export.js";
 
 export const ISS_SATID = 25544;
 export const WHERETHEISS_ENDPOINT = "https://api.wheretheiss.at/v1/satellites/25544";
@@ -35,14 +36,16 @@ export const PASS_TICK_MS = 1000;
 export const PASS_RESCAN_INTERVAL_MS = 300000;
 export const PASS_RESCAN_MIN_GAP_MS = 30000;
 export const TIANGONG_SATID = 48274;
+export const HST_SATID = 20580;
 export const STARLINK_SATIDS = TRACKED_TARGETS
-  .filter((target) => target.satId !== ISS_SATID && target.satId !== TIANGONG_SATID)
+  .filter((target) => target.satId !== ISS_SATID && target.satId !== TIANGONG_SATID && target.satId !== HST_SATID)
   .map((target) => target.satId);
 export const PASS_NAKED_EYE_MAG = 3.5;
 export const FLEET_MAX_PASSES_PER_TARGET = 12;
 export const SATELLITE_FLEET = [
   { key: "iss", label: "ISS (Zarya)", name: "ISS", satIds: [ISS_SATID] },
   { key: "tiangong", label: "Tiangong (CSS)", name: "Tiangong", satIds: [TIANGONG_SATID] },
+  { key: "hst", label: "Hubble (HST)", name: "Hubble", satIds: [HST_SATID] },
   { key: "starlink", label: "Bright Starlink Passes", name: "Starlink", satIds: STARLINK_SATIDS }
 ];
 
@@ -709,7 +712,32 @@ export function resolveMapPalette(readToken) {
   };
 }
 
-export function paintWorldMap(ctx, width, height, { trackSegments = [] } = {}, palette = {}) {
+export function subsolarPoint(date) {
+  const d = date instanceof Date ? date : new Date(date);
+  const ms = d.getTime();
+  if (!Number.isFinite(ms)) return null;
+  const daysSinceJ2000 = ms / 86400000 - 10957.5;
+  const meanLon = ((280.46 + 0.9856474 * daysSinceJ2000) % 360 + 360) % 360;
+  const meanAnom = (((357.528 + 0.9856003 * daysSinceJ2000) % 360) + 360) % 360;
+  const anomRad = meanAnom / DEG_PER_RAD;
+  const eclLon = meanLon + 1.915 * Math.sin(anomRad) + 0.02 * Math.sin(2 * anomRad);
+  const eclRad = eclLon / DEG_PER_RAD;
+  const obliqRad = (23.439 - 0.0000004 * daysSinceJ2000) / DEG_PER_RAD;
+  const latDeg = Math.asin(Math.sin(obliqRad) * Math.sin(eclRad)) * DEG_PER_RAD;
+  const raDeg = Math.atan2(Math.cos(obliqRad) * Math.sin(eclRad), Math.cos(eclRad)) * DEG_PER_RAD;
+  const gmstDeg = ((280.46061837 + 360.98564736629 * daysSinceJ2000) % 360 + 360) % 360;
+  let lonDeg = ((raDeg - gmstDeg) % 360 + 540) % 360 - 180;
+  if (!Number.isFinite(lonDeg)) lonDeg = 0;
+  return { latDeg, lonDeg };
+}
+
+export function paintWorldMap(
+  ctx,
+  width,
+  height,
+  { trackSegments = [], terminatorDate = null } = {},
+  palette = {}
+) {
   if (!ctx || typeof ctx.clearRect !== "function") return false;
   const colors = { ...resolveMapPalette(null), ...palette };
   ctx.clearRect(0, 0, width, height);
@@ -761,6 +789,30 @@ export function paintWorldMap(ctx, width, height, { trackSegments = [] } = {}, p
     ctx.stroke();
   }
   ctx.globalAlpha = 1;
+  if (terminatorDate) {
+    const sun = subsolarPoint(terminatorDate);
+    if (sun) {
+      const decRad = sun.latDeg / DEG_PER_RAD;
+      const tanDec = Math.tan(decRad);
+      const isSafe = Math.abs(tanDec) > 0.01;
+      ctx.beginPath();
+      const southIsNight = sun.latDeg >= 0;
+      const startY = southIsNight ? height : 0;
+      ctx.moveTo(0, startY);
+      for (let lon = -180; lon <= 180; lon += 10) {
+        const haRad = (lon - sun.lonDeg) / DEG_PER_RAD;
+        const termLat = isSafe
+          ? Math.atan(-Math.cos(haRad) / tanDec) * DEG_PER_RAD
+          : Math.cos(haRad) >= 0 ? -89 : 89;
+        const { x, y } = projectEquirectangular(termLat, lon, width, height);
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(width, startY);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(4, 6, 12, 0.42)";
+      ctx.fill();
+    }
+  }
   ctx.restore();
   return true;
 }
@@ -891,7 +943,7 @@ export function createIssTracker(doc, options = {}) {
     beacon.style.left = `${xPct}%`;
     beacon.style.top = `${yPct}%`;
     beacon.hidden = false;
-    paintWorldMap(ctx, MAP_WIDTH, MAP_HEIGHT, { trackSegments: splitTrackSegments(state.track) }, resolveMapPalette(readToken));
+    paintWorldMap(ctx, MAP_WIDTH, MAP_HEIGHT, { trackSegments: splitTrackSegments(state.track), terminatorDate: now() }, resolveMapPalette(readToken));
   }
 
   function readToken(name) {
@@ -1154,6 +1206,43 @@ export function createIssPassPlanner(doc, options = {}) {
     els.badge.textContent = badgeText ?? "";
     els.badge.className = `hud-tag pass-badge is-${selected.visibility}`;
     els.badge.hidden = !badgeText;
+    const upcomingList = doc?.getElementById("iss-upcoming-passes");
+    if (upcomingList && typeof doc.createElement === "function") {
+      upcomingList.textContent = "";
+      const list = (state.passes[state.activeKey] || [])
+        .filter((p) => p && Number.isFinite(p.endMs) && p.endMs > momentMs)
+        .slice(0, 5);
+      for (const pass of list) {
+        const li = doc.createElement("li");
+        li.className = "pass-list-item";
+        const meta = doc.createElement("span");
+        meta.className = "telemetry-normal";
+        const tLabel = formatClock(new Date(pass.startMs)) ?? "—";
+        const magText = Number.isFinite(pass.peakMagnitude) ? ` · mag ${pass.peakMagnitude.toFixed(1)}` : "";
+        const prefixText = multiTarget ? `${pass.name} — ` : "";
+        meta.textContent = `${prefixText}${tLabel} · max ${Math.round(pass.peakAltitudeDeg)}°${magText}`;
+        li.appendChild(meta);
+        const icsBtn = doc.createElement("button");
+        icsBtn.type = "button";
+        icsBtn.className = "btn btn-sm pass-ics-btn";
+        icsBtn.textContent = "+ .ics";
+        icsBtn.setAttribute("aria-label", `Export ${pass.name || displayNameFor(state.activeKey)} pass at ${tLabel} to calendar`);
+        icsBtn.addEventListener("click", () => {
+          try {
+            const ics = buildIcsCalendarEvent({
+              title: `${pass.name || displayNameFor(state.activeKey)} Flyover (max ${Math.round(pass.peakAltitudeDeg)}°)`,
+              description: composePassPlain(pass),
+              startDate: new Date(pass.startMs),
+              endDate: new Date(pass.endMs)
+            });
+            downloadIcsFile(`nightsky-pass-${pass.satId}-${Math.round(pass.startMs / 1000)}.ics`, ics, doc);
+          } catch {
+          }
+        });
+        li.appendChild(icsBtn);
+        upcomingList.appendChild(li);
+      }
+    }
     emitSelection(selected);
     els.button.disabled = false;
     els.button.setAttribute("aria-pressed", String(state.showOnChart));
@@ -1549,7 +1638,7 @@ export function createSatelliteFleet(doc, options = {}) {
       ctx,
       MAP_WIDTH,
       MAP_HEIGHT,
-      { trackSegments: splitTrackSegments(state.track) },
+      { trackSegments: splitTrackSegments(state.track), terminatorDate: getTime() },
       resolveMapPalette(readToken)
     );
   }
@@ -1587,6 +1676,16 @@ export function createSatelliteFleet(doc, options = {}) {
     els.maxAlt.textContent = "\u2014";
     els.duration.textContent = "\u2014";
     els.passStrip.textContent = STANDBY_STRIP;
+    const upcomingList = doc?.getElementById("iss-upcoming-passes");
+    if (upcomingList) {
+      upcomingList.textContent = "";
+      if (state.observer && state.targetsReady && typeof doc.createElement === "function") {
+        const empty = doc.createElement("li");
+        empty.className = "empty-note";
+        empty.textContent = "No upcoming passes above 10\u00B0 in the next 48 hours.";
+        upcomingList.appendChild(empty);
+      }
+    }
     hideBadge();
     emitSelection(null);
     els.button.disabled = true;
@@ -1652,6 +1751,43 @@ export function createSatelliteFleet(doc, options = {}) {
     els.badge.textContent = badge?.text ?? "";
     els.badge.className = `hud-tag pass-badge${badge?.cls ? ` ${badge.cls}` : ""}`;
     els.badge.hidden = !badge;
+    const upcomingList = doc?.getElementById("iss-upcoming-passes");
+    if (upcomingList && typeof doc.createElement === "function") {
+      upcomingList.textContent = "";
+      const list = (state.passes[state.activeKey] || [])
+        .filter((p) => p && Number.isFinite(p.endMs) && p.endMs > momentMs)
+        .slice(0, 5);
+      for (const pass of list) {
+        const li = doc.createElement("li");
+        li.className = "pass-list-item";
+        const meta = doc.createElement("span");
+        meta.className = "telemetry-normal";
+        const tLabel = formatClock(new Date(pass.startMs)) ?? "—";
+        const magText = Number.isFinite(pass.peakMagnitude) ? ` · mag ${pass.peakMagnitude.toFixed(1)}` : "";
+        const prefixText = multiTarget ? `${pass.name} — ` : "";
+        meta.textContent = `${prefixText}${tLabel} · max ${Math.round(pass.peakAltitudeDeg)}°${magText}`;
+        li.appendChild(meta);
+        const icsBtn = doc.createElement("button");
+        icsBtn.type = "button";
+        icsBtn.className = "btn btn-sm pass-ics-btn";
+        icsBtn.textContent = "+ .ics";
+        icsBtn.setAttribute("aria-label", `Export ${pass.name || displayNameFor(state.activeKey)} pass at ${tLabel} to calendar`);
+        icsBtn.addEventListener("click", () => {
+          try {
+            const ics = buildIcsCalendarEvent({
+              title: `${pass.name || displayNameFor(state.activeKey)} Flyover (max ${Math.round(pass.peakAltitudeDeg)}°)`,
+              description: composePassPlain(pass),
+              startDate: new Date(pass.startMs),
+              endDate: new Date(pass.endMs)
+            });
+            downloadIcsFile(`nightsky-pass-${pass.satId}-${Math.round(pass.startMs / 1000)}.ics`, ics, doc);
+          } catch {
+          }
+        });
+        li.appendChild(icsBtn);
+        upcomingList.appendChild(li);
+      }
+    }
     emitSelection(selected);
     els.button.disabled = false;
     els.button.setAttribute("aria-pressed", String(state.showOnChart));
@@ -1811,7 +1947,7 @@ export function createSatelliteFleet(doc, options = {}) {
     if (state.observer && needsScan(momentMs)) performScan(false);
 
     if (state.activeKey === "iss" && state.fallbackMode) {
-      if (!state.fetchingFallback && momentMs >= state.fallbackNextPollAtMs) pollFallback();
+      if (!state.fetchingFallback && now().getTime() >= state.fallbackNextPollAtMs) pollFallback();
       applyPassRows(momentMs);
       return;
     }
