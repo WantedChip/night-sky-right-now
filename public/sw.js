@@ -1,7 +1,7 @@
 export const CACHE_PREFIX = "nightsky-";
 
-export const CACHE_NAME = "nightsky-v1";
-export const RUNTIME_CACHE_NAME = "nightsky-runtime-v1";
+export const CACHE_NAME = "nightsky-v2";
+export const RUNTIME_CACHE_NAME = "nightsky-runtime-v2";
 export const RUNTIME_CACHE_MAX_ENTRIES = 24;
 
 export const STRATEGY_BYPASS = "bypass";
@@ -13,6 +13,8 @@ export const REQUIRED_ASSETS = [
   "/index.html",
   "/styles.css",
   "/app.js",
+  "/scotopic-boot.js",
+  "/legal.js",
   "/manifest.json",
   "/icon.svg",
   "/icon-192.png",
@@ -27,6 +29,7 @@ export const REQUIRED_ASSETS = [
   "/data/constellations.json",
   "/data/meteor-showers.json",
   "/data/fallback-tle.json",
+  "/data/dsos.json",
   "/lib/vendor/astronomy-engine.js",
   "/lib/vendor/satellite.js",
   "/lib/location.js",
@@ -41,7 +44,9 @@ export const REQUIRED_ASSETS = [
   "/lib/stargazescore.js",
   "/lib/timecontrol.js",
   "/lib/orientation.js",
-  "/lib/scotopic.js"
+  "/lib/scotopic.js",
+  "/lib/export.js",
+  "/lib/wmm.js"
 ];
 
 export const OPTIONAL_ASSETS = ["/privacy.html", "/terms.html"];

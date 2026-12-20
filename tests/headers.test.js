@@ -179,7 +179,7 @@ test('Content-Security-Policy (CSP) contains strict directives and legitimate en
   assert.ok(connectSrc.includes('https://services.swpc.noaa.gov'), 'connect-src must include NOAA SWPC space weather API');
   assert.ok(connectSrc.includes('https://celestrak.org'), 'connect-src must include CelesTrak orbital elements API');
   assert.ok(connectSrc.includes('https://api.wheretheiss.at'), 'connect-src must include WhereTheISS API');
-  assert.ok(connectSrc.includes('http://api.open-notify.org'), 'connect-src must include Open Notify ISS API');
+  assert.ok(!connectSrc.includes('http://api.open-notify.org'), 'stale HTTP-only Open Notify origin must be removed');
 });
 
 test('cache control rules enforce immutable assets and fresh shell/sw', async () => {
@@ -196,8 +196,8 @@ test('cache control rules enforce immutable assets and fresh shell/sw', async ()
   const libCache = routes.get('/lib/*')?.get('cache-control');
   assert.ok(libCache, 'Cache-Control for /lib/* must be set');
   assert.match(libCache, /public/);
-  assert.match(libCache, /max-age=31536000/);
-  assert.match(libCache, /immutable/);
+  assert.match(libCache, /max-age=3600/);
+  assert.match(libCache, /stale-while-revalidate=86400/);
 
   // Data: 24h freshness + 7d stale-while-revalidate
   const dataCache = routes.get('/data/*')?.get('cache-control');

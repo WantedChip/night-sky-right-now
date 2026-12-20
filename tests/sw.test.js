@@ -111,7 +111,7 @@ function responseLike({ ok = true, type = "basic", cloneRecorder = null } = {}) 
 }
 
 test("service worker pins phase-literal versioned cache names under the nightsky prefix", () => {
-  assert.equal(CACHE_NAME, "nightsky-v1");
+  assert.equal(CACHE_NAME, "nightsky-v2");
   assert.ok(CACHE_NAME.startsWith(CACHE_PREFIX), "static cache name must carry the nightsky prefix");
   assert.ok(RUNTIME_CACHE_NAME.startsWith(CACHE_PREFIX), "runtime cache name must carry the nightsky prefix");
   assert.notEqual(CACHE_NAME, RUNTIME_CACHE_NAME);
@@ -252,7 +252,7 @@ test("clearObsoleteCaches deletes only stale nightsky-prefixed caches and keeps 
 
   await clearObsoleteCaches(fakeCaches);
 
-  assert.deepEqual(deleted.sort(), ["nightsky-v0"].sort());
+  assert.deepEqual(deleted.sort(), ["nightsky-v0", "nightsky-v1"].sort());
 });
 
 test("trimRuntimeCache evicts oldest insertion-order entries beyond the cap and no-ops under it", async () => {
