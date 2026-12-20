@@ -1,10 +1,13 @@
 import {
   Body,
+  Constellation,
+  Elongation,
   Observer,
   Equator,
   Horizon,
   HorizonFromVector,
   Illumination,
+  JupiterMoons,
   MakeTime,
   MoonPhase,
   RotateVector,
@@ -25,6 +28,7 @@ export const SUPPORTED_BODIES = [
   "Jupiter",
   "Saturn"
 ];
+export const EXTENDED_BODIES = [...SUPPORTED_BODIES, "Uranus", "Neptune"];
 
 const MOON_PHASE_NAMES = [
   { max: 22.5, name: "New Moon" },
@@ -115,12 +119,13 @@ function bisectNewMoon(lowMs, highMs, lowRaw, lowUnwrapped) {
   return new Date((lo + hi) / 2);
 }
 
-function resolveBody(bodyName) {
+function resolveBody(bodyName, allowExtended = false) {
   const key = String(bodyName ?? "").trim().toLowerCase();
-  const match = SUPPORTED_BODIES.find((body) => body.toLowerCase() === key);
+  const list = allowExtended ? EXTENDED_BODIES : SUPPORTED_BODIES;
+  const match = list.find((body) => body.toLowerCase() === key);
   if (!match) {
     throw new RangeError(
-      `Unsupported celestial body "${bodyName}". Supported bodies: ${SUPPORTED_BODIES.join(", ")}.`
+      `Unsupported celestial body "${bodyName}". Supported bodies: ${list.join(", ")}.`
     );
   }
   return match;
@@ -152,7 +157,7 @@ export function getObserver(lat, lon, elevation = 0) {
 }
 
 export function getBodyPosition(bodyName, date, observer) {
-  const body = resolveBody(bodyName);
+  const body = resolveBody(bodyName, true);
   const time = normalizeDate(date);
   const equatorial = Equator(body, time, observer, true, true);
   const horizontal = Horizon(time, observer, equatorial.ra, equatorial.dec, "normal");
@@ -282,7 +287,7 @@ function bisectStarCrossing(raDeg, decDeg, observer, loMs, hiMs) {
 }
 
 export function getBodyRiseSet(bodyName, date, observer) {
-  const body = resolveBody(bodyName);
+  const body = resolveBody(bodyName, true);
   const time = normalizeDate(date);
   const rise = astroTimeToDate(SearchRiseSet(body, observer, +1, time, BODY_RISE_SET_LIMIT_DAYS));
   const set = astroTimeToDate(SearchRiseSet(body, observer, -1, time, BODY_RISE_SET_LIMIT_DAYS));
@@ -332,4 +337,84 @@ export function getZodiacalConstellation(rightAscensionHours, declinationDeg) {
     (segment) => wrapped >= segment.from && wrapped < segment.to
   );
   return match ? match.name : null;
+}
+
+export function getConstellationFor(rightAscensionHours, declinationDeg) {
+  if (!Number.isFinite(rightAscensionHours) || !Number.isFinite(declinationDeg)) return null;
+  try {
+    const info = Constellation(rightAscensionHours, declinationDeg);
+    return info && info.name ? { name: info.name, symbol: info.symbol } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getSolarElongation(bodyName, date) {
+  const body = resolveBody(bodyName, true);
+  if (body === "Sun") return 0;
+  try {
+    const info = Elongation(body, normalizeDate(date));
+    return info && Number.isFinite(info.elongation) ? info.elongation : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getJupiterMoons(date) {
+  try {
+    const info = JupiterMoons(normalizeDate(date));
+    if (!info) return null;
+    const toEntry = (name, moon) => ({
+      name,
+      x: Number.isFinite(moon?.x) ? moon.x : 0,
+      y: Number.isFinite(moon?.y) ? moon.y : 0,
+      z: Number.isFinite(moon?.z) ? moon.z : 0
+    });
+    return [
+      toEntry("Io", info.io),
+      toEntry("Europa", info.europa),
+      toEntry("Ganymede", info.ganymede),
+      toEntry("Callisto", info.callisto)
+    ];
+  } catch {
+    return null;
+  }
+}
+
+export function getExtendedVisibleBodies(date, observer) {
+  return EXTENDED_BODIES
+    .map((name) => getBodyPosition(name, date, observer))
+    .filter((position) => position.altitude > 0)
+    .sort((a, b) => a.visualMagnitude - b.visualMagnitude);
+}
+
+export function classifyOpticalAid({
+  magnitude = null,
+  bortleClass = 5,
+  elongationDeg = null,
+  body = null,
+  sunAltitudeDeg = null
+} = {}) {
+  if (body === "Sun") return { tier: "filter", label: "Certified Solar Filter Only" };
+  if (
+    body !== "Moon" &&
+    body !== "Sun" &&
+    Number.isFinite(elongationDeg) &&
+    elongationDeg < 12
+  ) {
+    return { tier: "glare", label: "Lost in Solar Glare" };
+  }
+  const safeBortle = Number.isFinite(bortleClass) ? Math.min(9, Math.max(1, bortleClass)) : 5;
+  const baseLimit = 6.5 - (safeBortle - 1) * 0.4;
+  const twilightPenalty =
+    Number.isFinite(sunAltitudeDeg) && sunAltitudeDeg > -6
+      ? 5.0
+      : Number.isFinite(sunAltitudeDeg) && sunAltitudeDeg > -12
+        ? 2.0
+        : 0;
+  const nakedLimit = baseLimit - twilightPenalty;
+  if (!Number.isFinite(magnitude)) return { tier: "naked", label: "Naked Eye" };
+  if (magnitude <= nakedLimit) return { tier: "naked", label: "Naked Eye" };
+  if (magnitude <= nakedLimit + 3.0) return { tier: "binoculars", label: "Binoculars Recommended" };
+  return { tier: "telescope", label: "Telescope Recommended" };
 }

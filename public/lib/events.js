@@ -2,7 +2,10 @@ import {
   Body,
   Equator,
   SearchGlobalSolarEclipse,
+  SearchLocalSolarEclipse,
+  SearchLunarApsis,
   SearchLunarEclipse,
+  SearchMaxElongation,
   SearchRelativeLongitude,
   SearchTransit,
   Seasons
@@ -180,6 +183,61 @@ export function getUpcomingOppositions(date, bodyNames = SUPERIOR_PLANETS) {
       )
     }))
     .sort((a, b) => a.time.getTime() - b.time.getTime());
+}
+
+export function getLocalSolarEclipse(date, observer) {
+  const time = normalizeDate(date);
+  if (!observer || typeof observer !== "object") return null;
+  try {
+    const info = SearchLocalSolarEclipse(time, observer);
+    if (!info || !info.peak || !info.peak.time) return null;
+    const peak = astroTimeToDate(info.peak.time);
+    return {
+      kind: String(info.kind || "partial"),
+      obscuration: Number.isFinite(info.obscuration) ? info.obscuration : null,
+      peak,
+      peakAltitude: Number.isFinite(info.peak.altitude) ? info.peak.altitude : null,
+      start: info.partial_begin ? astroTimeToDate(info.partial_begin.time) : null,
+      finish: info.partial_end ? astroTimeToDate(info.partial_end.time) : null,
+      countdownSeconds: (peak.getTime() - time.getTime()) / 1000
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function getNextLunarApsis(date) {
+  const time = normalizeDate(date);
+  try {
+    const info = SearchLunarApsis(time);
+    if (!info || !info.time) return null;
+    const at = astroTimeToDate(info.time);
+    return {
+      kind: info.kind === 0 ? "perigee" : "apogee",
+      distanceKm: Number.isFinite(info.dist_km) ? Math.round(info.dist_km) : null,
+      time: at,
+      countdownSeconds: (at.getTime() - time.getTime()) / 1000
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function getNextMaxElongation(bodyName, date) {
+  const name = resolveBodyName(bodyName, TRANSIT_BODIES);
+  try {
+    const info = SearchMaxElongation(Body[name], normalizeDate(date));
+    if (!info || !info.time) return null;
+    return {
+      body: name,
+      visibility: String(info.visibility || "evening"),
+      elongationDeg: Number.isFinite(info.elongation) ? info.elongation : null,
+      time: astroTimeToDate(info.time),
+      countdownSeconds: (astroTimeToDate(info.time).getTime() - normalizeDate(date).getTime()) / 1000
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function getSeasonEvents(year) {

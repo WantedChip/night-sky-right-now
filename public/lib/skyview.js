@@ -1,8 +1,14 @@
 import {
   CombineRotation,
+  HorizonFromVector,
   MakeTime,
+  RotateVector,
+  Rotation_ECL_HOR,
   Rotation_EQD_HOR,
-  Rotation_EQJ_EQD
+  Rotation_EQJ_EQD,
+  Rotation_EQJ_HOR,
+  Rotation_GAL_EQJ,
+  VectorFromSphere
 } from "./vendor/astronomy-engine.js";
 import { getBodyPosition, getBodyRiseSet, getMoonData, getStarRiseSet, getZodiacalConstellation, SUPPORTED_BODIES } from "./astro.js";
 
@@ -595,6 +601,9 @@ export function createSkyView(canvas, hooks = {}) {
     lastConstellationAttemptMs: 0,
     constellationLinks: null,
     starConstellations: null,
+    dsoCatalog: null,
+    dsoStatus: "idle",
+    zoom: 1,
     selection: null,
     reticle: { active: false, startMs: 0, fromX: 0, fromY: 0 },
     reducedMotion: false,
@@ -624,6 +633,8 @@ export function createSkyView(canvas, hooks = {}) {
     travelSq: 0,
     panning: false
   };
+  const pinchPoints = new Map();
+  let lastPinchDist = 0;
   const scratch = {
     x: new Float32Array(0),
     y: new Float32Array(0),
@@ -792,6 +803,7 @@ export function createSkyView(canvas, hooks = {}) {
         return response.json();
       })
       .then((payload) => {
+        if (state.destroyed) return;
         state.catalog = parseCatalog(payload);
         state.catalogStatus = "ready";
         state.astroDirty = true;
@@ -799,8 +811,32 @@ export function createSkyView(canvas, hooks = {}) {
         markDirty();
       })
       .catch(() => {
+        if (state.destroyed) return;
         state.catalogStatus = "error";
         markDirty();
+      });
+  }
+
+  function ensureDsos() {
+    if (state.dsoStatus === "ready" || state.dsoStatus === "loading") return;
+    state.dsoStatus = "loading";
+    fetch(new URL("../data/dsos.json", import.meta.url))
+      .then((response) => {
+        if (!response.ok) throw new Error(`DSO catalog HTTP ${response.status}`);
+        return response.json();
+      })
+      .then((payload) => {
+        if (state.destroyed) return;
+        const rows = payload && Array.isArray(payload.objects) ? payload.objects : [];
+        state.dsoCatalog = rows.filter(
+          (row) => row && typeof row.id === "string" && Number.isFinite(row.ra) && Number.isFinite(row.dec)
+        );
+        state.dsoStatus = "ready";
+        markDirty();
+      })
+      .catch(() => {
+        if (state.destroyed) return;
+        state.dsoStatus = "error";
       });
   }
 
@@ -816,12 +852,14 @@ export function createSkyView(canvas, hooks = {}) {
         return response.json();
       })
       .then((payload) => {
+        if (state.destroyed) return;
         state.constellationData = payload;
         state.constellationStatus = "ready";
         relinkConstellations();
         markDirty();
       })
       .catch(() => {
+        if (state.destroyed) return;
         state.constellationStatus = "error";
       });
   }
@@ -962,14 +1000,138 @@ export function createSkyView(canvas, hooks = {}) {
     const { cx, cy, radius, palette } = view;
     const voidRgb = parseHexColor(palette.void, [8, 10, 16]);
     const cardRgb = parseHexColor(palette.card, [16, 20, 30]);
+    const sunBody = state.bodies.find((b) => b && b.body === "Sun");
+    const sunAlt = sunBody && Number.isFinite(sunBody.altitude) ? sunBody.altitude : -25;
+    const isScotopic = Boolean(doc?.body?.classList?.contains?.("scotopic-mode"));
+    let centerRgb = cardRgb;
+    let edgeRgb = voidRgb;
+    if (!isScotopic && sunAlt > -18) {
+      const t = clamp((sunAlt + 18) / 28, 0, 1);
+      centerRgb = [
+        Math.round(cardRgb[0] + (52 - cardRgb[0]) * t),
+        Math.round(cardRgb[1] + (88 - cardRgb[1]) * t),
+        Math.round(cardRgb[2] + (132 - cardRgb[2]) * t)
+      ];
+      edgeRgb = [
+        Math.round(voidRgb[0] + (28 - voidRgb[0]) * t),
+        Math.round(voidRgb[1] + (44 - voidRgb[1]) * t),
+        Math.round(voidRgb[2] + (74 - voidRgb[2]) * t)
+      ];
+    }
     const gradient = ctx.createRadialGradient(cx, cy, radius * 0.08, cx, cy, radius);
-    gradient.addColorStop(0, rgba(cardRgb, 0.92));
-    gradient.addColorStop(0.65, rgba(voidRgb, 0.96));
-    gradient.addColorStop(1, rgba(voidRgb, 1));
+    gradient.addColorStop(0, rgba(centerRgb, 0.92));
+    gradient.addColorStop(0.65, rgba(edgeRgb, 0.96));
+    gradient.addColorStop(1, rgba(edgeRgb, 1));
     ctx.fillStyle = gradient;
     ctx.beginPath();
     ctx.arc(cx, cy, radius, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  function drawGreatCircle(view, rotMatrix, color, lineWidth, alpha, dash = null, widthEnvelope = false) {
+    const { cx, cy, radius } = view;
+    const steps = 72;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth;
+    ctx.globalAlpha = alpha;
+    if (dash && typeof ctx.setLineDash === "function") ctx.setLineDash(dash);
+    ctx.beginPath();
+    let drawing = false;
+    const time = MakeTime(new Date(state.timeMs));
+    for (let i = 0; i <= steps; i++) {
+      const lonDeg = (i / steps) * FULL_TURN_DEG;
+      const vec = VectorFromSphere({ lat: 0, lon: lonDeg, dist: 1 }, time);
+      const hor = HorizonFromVector(RotateVector(rotMatrix, vec), null);
+      if (hor.lat < -2) {
+        drawing = false;
+        continue;
+      }
+      const pt = projectHorizontal(hor.azimuth, Math.max(0, hor.lat), cx, cy, radius, state.headingDeg);
+      if (!drawing) {
+        ctx.moveTo(pt.x, pt.y);
+        drawing = true;
+      } else {
+        ctx.lineTo(pt.x, pt.y);
+      }
+    }
+    ctx.stroke();
+    if (widthEnvelope && typeof ctx.setLineDash === "function") {
+      ctx.setLineDash([]);
+      ctx.globalAlpha = alpha * 0.45;
+      ctx.lineWidth = lineWidth * 1.9;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawMilkyWayAndEcliptic(view) {
+    if (!state.observer) return;
+    const { palette } = view;
+    const time = MakeTime(new Date(state.timeMs));
+    const isScotopic = Boolean(doc?.body?.classList?.contains?.("scotopic-mode"));
+    try {
+      const galToHor = CombineRotation(Rotation_GAL_EQJ(), Rotation_EQJ_HOR(time, state.observer));
+      const mwColor = isScotopic ? rgba(palette.mutedRgb, 0.35) : "rgba(180, 200, 240, 0.22)";
+      drawGreatCircle(view, galToHor, mwColor, Math.max(12, view.radius * 0.085), 0.28, null, true);
+    } catch {
+    }
+    try {
+      const eclToHor = Rotation_ECL_HOR(time, state.observer);
+      const eclColor = isScotopic ? palette.gold : "rgba(245, 198, 92, 0.42)";
+      drawGreatCircle(view, eclToHor, eclColor, 1, 0.55, [4, 5], false);
+    } catch {
+    }
+  }
+
+  function drawDsos(view) {
+    if (!state.observer || !Array.isArray(state.dsoCatalog) || !state.dsoCatalog.length) return;
+    const { cx, cy, radius, palette } = view;
+    const time = MakeTime(new Date(state.timeMs));
+    const eqjToHor = Rotation_EQJ_HOR(time, state.observer);
+    const invZoom = 1 / Math.max(1, state.zoom);
+    ctx.save();
+    ctx.strokeStyle = rgba(palette.auroraCyanRgb, 0.72);
+    ctx.fillStyle = rgba(palette.auroraCyanRgb, 0.78);
+    ctx.lineWidth = 1.1 * invZoom;
+    ctx.font = `500 ${Math.max(8, 9 * invZoom)}px ${FONT_TELEMETRY}`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    for (const dso of state.dsoCatalog) {
+      const vec = VectorFromSphere({ lat: dso.dec, lon: dso.ra * 15, dist: 1 }, time);
+      const hor = HorizonFromVector(RotateVector(eqjToHor, vec), null);
+      if (hor.lat <= 1) continue;
+      const pt = projectHorizontal(hor.azimuth, hor.lat, cx, cy, radius, state.headingDeg);
+      const r = (dso.mag <= 4 ? 4.2 : 3.2) * invZoom;
+      ctx.beginPath();
+      if (dso.type === "galaxy") {
+        if (typeof ctx.ellipse === "function") {
+          ctx.ellipse(pt.x, pt.y, r * 1.45, r * 0.7, -0.45, 0, Math.PI * 2);
+        } else {
+          ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+        }
+        ctx.stroke();
+      } else if (dso.type === "globular") {
+        ctx.moveTo(pt.x, pt.y - r);
+        ctx.lineTo(pt.x + r, pt.y);
+        ctx.lineTo(pt.x, pt.y + r);
+        ctx.lineTo(pt.x - r, pt.y);
+        ctx.closePath();
+        ctx.stroke();
+      } else if (dso.type === "nebula") {
+        ctx.rect(pt.x - r, pt.y - r, r * 2, r * 2);
+        ctx.stroke();
+      } else {
+        if (typeof ctx.setLineDash === "function") ctx.setLineDash([2, 2]);
+        ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+        ctx.stroke();
+        if (typeof ctx.setLineDash === "function") ctx.setLineDash([]);
+      }
+      if (state.zoom >= 1.35 || dso.mag <= 3.8) {
+        ctx.fillText(dso.id, pt.x + r + 3 * invZoom, pt.y);
+      }
+    }
+    ctx.restore();
   }
 
   function clipToHorizon(view, draw) {
@@ -1646,8 +1808,11 @@ export function createSkyView(canvas, hooks = {}) {
 
   function handleTap(clientX, clientY) {
     const rect = canvas.getBoundingClientRect();
-    const x = clientX - rect.left;
-    const y = clientY - rect.top;
+    const rawX = clientX - rect.left;
+    const rawY = clientY - rect.top;
+    const zoom = Math.max(1, state.zoom);
+    const x = layout.centerX + (rawX - layout.centerX) / zoom;
+    const y = layout.centerY + (rawY - layout.centerY) / zoom;
     const hit = hitTest(x, y);
     if (!hit) {
       clearSelection();
@@ -1892,16 +2057,35 @@ export function createSkyView(canvas, hooks = {}) {
     if (state.astroDirty) recomputeAstro();
     clipToHorizon(view, () => {
       drawBackdrop(view);
+      const zoomed = state.zoom > 1.001;
+      if (zoomed) {
+        ctx.save();
+        ctx.translate(view.cx, view.cy);
+        ctx.scale(state.zoom, state.zoom);
+        ctx.translate(-view.cx, -view.cy);
+      }
       drawAltitudeRings(view);
+      drawMilkyWayAndEcliptic(view);
       drawZenithMarker(view);
       if (state.showOverlays) drawConstellationLayer(view);
+      if (state.showOverlays) drawDsos(view);
       drawStars(view);
       drawBodies(view);
       drawRadiant(view);
       drawPassTrack(view);
       if (state.showOverlays) drawBodyLabels(view);
+      if (zoomed) ctx.restore();
       drawAzimuthTicks(view);
     });
+    if (state.zoom > 1.02) {
+      ctx.save();
+      ctx.font = `600 10px ${FONT_TELEMETRY}`;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "bottom";
+      ctx.fillStyle = rgba(view.palette.mutedRgb, 0.85);
+      ctx.fillText(`ZOOM ${state.zoom.toFixed(1)}\u00D7`, layout.cssWidth - 10, layout.cssHeight - 8);
+      ctx.restore();
+    }
   }
 
   function drawHorizonRing(view) {
@@ -1977,8 +2161,40 @@ export function createSkyView(canvas, hooks = {}) {
     return true;
   }
 
+  function setZoom(level) {
+    const next = clamp(Number(level) || 1, 1, 3);
+    if (Math.abs(next - state.zoom) < 0.01) return state.zoom;
+    state.zoom = Math.round(next * 100) / 100;
+    markDirty();
+    return state.zoom;
+  }
+
+  function getZoom() {
+    return state.zoom;
+  }
+
+  function handleWheel(event) {
+    if (!event || !layout.laidOut) return;
+    if (typeof event.preventDefault === "function") event.preventDefault();
+    const factor = event.deltaY < 0 ? 1.12 : 0.89;
+    setZoom(state.zoom * factor);
+  }
+
+  function handleDoubleClick() {
+    if (state.zoom > 1.02) setZoom(1);
+  }
+
   function handlePointerDown(event) {
     if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (event.pointerType === "touch") {
+      pinchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (pinchPoints.size === 2) {
+        const pts = [...pinchPoints.values()];
+        lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        pointer.active = false;
+        return;
+      }
+    }
     pointer.active = true;
     pointer.pointerId = event.pointerId;
     pointer.startX = event.clientX;
@@ -1994,6 +2210,18 @@ export function createSkyView(canvas, hooks = {}) {
   }
 
   function handlePointerMove(event) {
+    if (pinchPoints.has(event.pointerId)) {
+      pinchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (pinchPoints.size === 2) {
+        const pts = [...pinchPoints.values()];
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        if (lastPinchDist > 8 && dist > 8) {
+          setZoom(state.zoom * (dist / lastPinchDist));
+        }
+        lastPinchDist = dist;
+        return;
+      }
+    }
     if (!pointer.active || event.pointerId !== pointer.pointerId) return;
     const deltaX = event.clientX - pointer.lastX;
     const deltaY = event.clientY - pointer.lastY;
@@ -2013,6 +2241,10 @@ export function createSkyView(canvas, hooks = {}) {
   }
 
   function handlePointerEnd(event) {
+    if (pinchPoints.has(event.pointerId)) {
+      pinchPoints.delete(event.pointerId);
+      if (pinchPoints.size < 2) lastPinchDist = 0;
+    }
     if (!pointer.active || event.pointerId !== pointer.pointerId) return;
     const wasTap = !pointer.panning && event.type === "pointerup";
     const tapX = event.clientX;
@@ -2168,8 +2400,12 @@ export function createSkyView(canvas, hooks = {}) {
     }
     if (resizeObserver) resizeObserver.disconnect();
     if (themeObserver) themeObserver.disconnect();
-    if (reducedMotionQuery && typeof reducedMotionQuery.removeEventListener === "function") {
-      reducedMotionQuery.removeEventListener("change", onReducedMotionChange);
+    if (reducedMotionQuery) {
+      if (typeof reducedMotionQuery.removeEventListener === "function") {
+        reducedMotionQuery.removeEventListener("change", onReducedMotionChange);
+      } else if (typeof reducedMotionQuery.removeListener === "function") {
+        reducedMotionQuery.removeListener(onReducedMotionChange);
+      }
     }
     reducedMotionQuery = null;
     win.removeEventListener("resize", onWindowResize);
@@ -2181,6 +2417,8 @@ export function createSkyView(canvas, hooks = {}) {
     canvas.removeEventListener("pointerup", handlePointerEnd);
     canvas.removeEventListener("pointercancel", handlePointerEnd);
     canvas.removeEventListener("lostpointercapture", handlePointerEnd);
+    canvas.removeEventListener("wheel", handleWheel);
+    canvas.removeEventListener("dblclick", handleDoubleClick);
   }
 
   function onVisibilityChange() {
@@ -2209,6 +2447,8 @@ export function createSkyView(canvas, hooks = {}) {
   canvas.addEventListener("pointerup", handlePointerEnd);
   canvas.addEventListener("pointercancel", handlePointerEnd);
   canvas.addEventListener("lostpointercapture", handlePointerEnd);
+  canvas.addEventListener("wheel", handleWheel, { passive: false });
+  canvas.addEventListener("dblclick", handleDoubleClick);
   win.addEventListener("resize", onWindowResize);
   if (typeof doc.addEventListener === "function") {
     doc.addEventListener("visibilitychange", onVisibilityChange);
@@ -2238,6 +2478,7 @@ export function createSkyView(canvas, hooks = {}) {
   syncSize();
   ensureCatalog();
   ensureConstellations();
+  ensureDsos();
   updateStatusBadge();
 
   return {
@@ -2245,6 +2486,8 @@ export function createSkyView(canvas, hooks = {}) {
     setTime,
     setHeading,
     getHeading,
+    setZoom,
+    getZoom,
     setCompassPose,
     getCompassPose,
     setOverlaysEnabled,
