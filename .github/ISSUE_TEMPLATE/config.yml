@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Privacy Policy
+    url: https://github.com/WantedChip/night-sky-right-now/blob/main/public/privacy.html
+    about: How Night Sky Right Now handles coordinates and local-only storage.
+  - name: Terms & Disclaimers
+    url: https://github.com/WantedChip/night-sky-right-now/blob/main/public/terms.html
+    about: Recreational use disclaimers and scientific data source credits.

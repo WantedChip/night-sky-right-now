@@ -1,0 +1,71 @@
+name: Bug report
+description: Report a bug, rendering glitch, or wrong astronomical/satellite readout
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! For privacy, avoid pasting exact home coordinates — a nearby city or rounded latitude/longitude is plenty.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to see instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Set location to Munich (48.1, 11.6)
+        2. Switch to ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - Sky View Canvas / Cartography
+        - Stargaze Score / Sky Clarity
+        - Satellite Tracker & Passes
+        - Aurora & Space Weather
+        - Celestial Events & Meteor Showers
+        - Time Scrubber / Timelapse
+        - Look Up / Gyroscope Compass
+        - Scotopic Red-Vision Mode
+        - Offline / PWA / Service Worker
+        - Location Picker / Legal Pages
+        - Other
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: conditions
+    attributes:
+      label: Conditions
+      options:
+        - label: Scotopic (Red Vision) mode enabled
+        - label: Offline mode / cached data
+        - label: Time simulation / timelapse active
+        - label: Installed as a PWA (Home Screen)
+
+  - type: input
+    id: environment
+    attributes:
+      label: Device, OS & Browser
+      placeholder: e.g. iPhone 15 / iOS 19 / Safari 390×844 or Windows 11 / Chrome 1280×800
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console errors / CSP warnings (optional)
+      render: shell

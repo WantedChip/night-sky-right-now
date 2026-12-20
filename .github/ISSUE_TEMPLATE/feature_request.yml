@@ -1,0 +1,44 @@
+name: Feature request
+description: Suggest an observing feature or improvement to an existing instrument
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Night Sky Right Now is **zero-backend, privacy-first, and offline-capable**. Proposals that run client-side or use free, keyless, CORS-open public APIs fit best.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or observing need
+      description: What would make stargazing or planning easier?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the feature, UX, or enhancement you have in mind.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: data_source
+    attributes:
+      label: Data / network impact
+      options:
+        - 100% client-side / offline (no network)
+        - Static bundled JSON catalog
+        - Existing whitelisted API (Open-Meteo, NOAA SWPC, CelesTrak, WhereTheISS)
+        - New public API (free, keyless, CORS-open)
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered / references (optional)
+      description: Links to docs, API specs, or similar tools.

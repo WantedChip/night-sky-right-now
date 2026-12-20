@@ -1,0 +1,48 @@
+name: Refresh Fallback TLEs
+
+on:
+  schedule:
+    # Weekly on Sundays at 04:15 UTC (respects CelesTrak update policy)
+    - cron: "15 4 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  refresh-tle:
+    name: Refresh seed orbital elements
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Fetch and verify CelesTrak TLEs
+        run: node scripts/refresh-tle.js
+
+      - name: Validate refreshed seed catalog with tests
+        run: node --test tests/tle-cache.test.js tests/satellites.test.js
+
+      - name: Open pull request if changed
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: chore/refresh-fallback-tle
+          commit-message: "chore(data): refresh fallback CelesTrak TLE seed catalog"
+          title: "chore(data): refresh fallback CelesTrak TLE seed catalog"
+          body: |
+            Automated weekly refresh of `public/data/fallback-tle.json` from CelesTrak (`gp.php`), verified with TLE checksums, SGP4 initialization, and `tle-cache` / `satellites` tests.
+
+            Deployment remains manual (`npm run deploy`).
+          labels: automated, data
