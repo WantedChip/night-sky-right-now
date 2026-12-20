@@ -369,52 +369,79 @@ test("initLocationUI binds elements and manages dialog open/close lifecycle", ()
   controller.destroy();
 });
 
-test("selecting a city populates coordinates, closes dropdown, resets scroll and closes dialog", () => {
+test("selecting a city populates coordinates, closes dropdown, resets scroll and closes dialog", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      results: [
+        {
+          name: "Berlin",
+          admin1: "Berlin",
+          country: "Germany",
+          latitude: 52.52,
+          longitude: 13.405,
+          elevation: 34,
+          timezone: "Europe/Berlin"
+        }
+      ]
+    })
+  });
+
+  try {
+    const env = createMockLocationEnvironment();
+    const controller = initLocationUI(env.doc);
+
+    controller.openDialog();
+
+    // Populate real autocomplete results via search input
+    env.searchInput.value = "Berlin";
+    env.searchInput.dispatchEvent({ type: "input" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    assert.equal(env.resultsBox.hidden, false, "Search dropdown must open with results");
+    assert.equal(controller.getResults().length, 1);
+
+    // Simulate scroll on dialog while results were visible
+    env.dialog.scrollTop = 45;
+    env.form.scrollTop = 20;
+
+    // Submit form when search result list is open
+    let prevented = false;
+    const submitEvent = {
+      type: "submit",
+      preventDefault: () => { prevented = true; }
+    };
+    env.form.dispatchEvent(submitEvent);
+    assert.equal(prevented, true, "Form submit must prevent default");
+
+    // Verify coordinates populated, dialog closed and dropdown reset
+    assert.equal(env.latInput.value, "52.5200");
+    assert.equal(env.lonInput.value, "13.4050");
+    assert.equal(env.dialog.open, false, "Dialog must close upon result selection");
+    assert.equal(env.resultsBox.hidden, true, "Search dropdown must close cleanly");
+    assert.equal(env.dialog.scrollTop, 0, "dialog.scrollTop must be immediately reset to 0");
+    assert.equal(env.form.scrollTop, 0, "form.scrollTop must be immediately reset to 0");
+
+    controller.destroy();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("submitting empty or whitespace coordinates is rejected instead of saving (0, 0)", () => {
   const env = createMockLocationEnvironment();
   const controller = initLocationUI(env.doc);
-
   controller.openDialog();
 
-  // Simulate search results populated
-  env.searchInput.value = "Berlin";
-  const fakePlace = {
-    name: "Berlin",
-    admin: "Berlin",
-    country: "Germany",
-    lat: 52.52,
-    lon: 13.405,
-    elevation: 34,
-    timezone: "Europe/Berlin"
-  };
-
-  // Simulate user pressing Enter on search input to select active result
-  // First simulate results rendered
-  env.resultsBox.hidden = false;
-  env.searchInput.setAttribute("aria-expanded", "true");
-  const optionBtn = env.doc.createElement("button");
-  optionBtn.id = "city-result-0";
-  optionBtn.className = "search-result";
-  optionBtn.textContent = "Berlin, Germany";
-  env.resultsBox.appendChild(optionBtn);
-
-  // Simulate scroll on dialog while results were visible
-  env.dialog.scrollTop = 45;
-  env.form.scrollTop = 20;
-
-  // Submit form when search result list is open
-  let prevented = false;
-  const submitEvent = {
-    type: "submit",
-    preventDefault: () => { prevented = true; }
-  };
-  env.form.dispatchEvent(submitEvent);
-  assert.equal(prevented, true, "Form submit must prevent default");
-
-  // Verify dialog closed and dropdown reset
-  assert.equal(env.dialog.open, false, "Dialog must close upon result selection");
-  assert.equal(env.resultsBox.hidden, true, "Search dropdown must close cleanly");
-  assert.equal(env.dialog.scrollTop, 0, "dialog.scrollTop must be immediately reset to 0");
-  assert.equal(env.form.scrollTop, 0, "form.scrollTop must be immediately reset to 0");
+  for (const [latVal, lonVal] of [["", ""], ["   ", "   "], ["48.13", ""], ["", "11.57"]]) {
+    env.latInput.value = latVal;
+    env.lonInput.value = lonVal;
+    env.form.dispatchEvent({ type: "submit", preventDefault: () => {} });
+    assert.equal(env.dialog.open, true, `dialog must remain open for ("${latVal}", "${lonVal}")`);
+    assert.match(env.statusEl.textContent, /latitude between/i);
+    assert.equal(env.dispatchedEvents.length, 0, "no locationchange event may be emitted for blank inputs");
+  }
 
   controller.destroy();
 });

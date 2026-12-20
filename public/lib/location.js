@@ -8,7 +8,8 @@ const DEFAULT_CHIP_LABEL = "Set observer location";
 const LOCATION_SOURCES = ["browser", "search", "manual"];
 
 function toFiniteOrNull(value) {
-  if (value === null || value === undefined || value === "") return null;
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string" && !value.trim()) return null;
   const num = Number(value);
   return Number.isFinite(num) ? num : null;
 }
@@ -373,8 +374,8 @@ export function initLocationUI(doc = document) {
       selectResult(activeIndex >= 0 ? activeIndex : 0);
       return;
     }
-    const lat = Number(latInput.value);
-    const lon = Number(lonInput.value);
+    const lat = toFiniteOrNull(latInput.value);
+    const lon = toFiniteOrNull(lonInput.value);
     if (!isValidLatitude(lat) || !isValidLongitude(lon)) {
       setStatus("Enter a latitude between −90 and 90 and a longitude between −180 and 180.", "error");
       if (!isValidLatitude(lat)) latInput.focus();
@@ -515,6 +516,12 @@ export function initLocationUI(doc = document) {
   clearBtn?.addEventListener("click", handleClearClick);
 
   function destroy() {
+    safeClearTimeout(debounceId);
+    debounceId = null;
+    if (abortController) {
+      abortController.abort();
+      abortController = null;
+    }
     if (typeof doc.removeEventListener === "function") {
       doc.removeEventListener("click", handleDocumentClick);
       doc.removeEventListener("focusin", handleFocusIn);
