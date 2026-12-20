@@ -197,8 +197,14 @@ export function createTimeControl(doc, hooks = {}) {
     offsetMinutes: 0,
     observer: null,
     timeZone: null,
+    playing: false,
+    speedMultiplier: 60,
+    playTimerId: null,
     destroyed: false
   };
+  const playBtn = doc.getElementById("time-play-toggle");
+  const speedSelect = doc.getElementById("time-speed-select");
+  const dateJumpInput = doc.getElementById("time-date-jump");
 
   const safeHooks = hooks || {};
 
@@ -241,9 +247,80 @@ export function createTimeControl(doc, hooks = {}) {
     }
   }
 
+  function stopTimelapse() {
+    if (state.playTimerId !== null && typeof win.clearInterval === "function") {
+      win.clearInterval(state.playTimerId);
+    }
+    state.playTimerId = null;
+    state.playing = false;
+    if (playBtn) {
+      playBtn.setAttribute("aria-pressed", "false");
+      playBtn.textContent = "\u25B6 Play";
+    }
+  }
+
+  function startTimelapse() {
+    if (state.destroyed || !state.observer || typeof win.setInterval !== "function") return;
+    stopTimelapse();
+    enterSimulation();
+    state.playing = true;
+    if (playBtn) {
+      playBtn.setAttribute("aria-pressed", "true");
+      playBtn.textContent = "\u23F8 Pause";
+    }
+    const tickMs = 250;
+    state.playTimerId = win.setInterval(() => {
+      if (state.destroyed || !state.playing) return;
+      state.targetMs += tickMs * state.speedMultiplier;
+      state.offsetMinutes = clampOffsetMinutes((state.targetMs - state.anchorMs) / MINUTE_MS);
+      slider.value = String(snapOffsetToStep(state.offsetMinutes));
+      syncDisplay();
+      dispatch("timelapse");
+    }, tickMs);
+  }
+
+  function toggleTimelapse() {
+    if (state.playing) stopTimelapse();
+    else startTimelapse();
+  }
+
+  function onSpeedChange() {
+    const val = Number(speedSelect?.value);
+    if (Number.isFinite(val) && val > 0) state.speedMultiplier = val;
+  }
+
+  function jumpToDate(targetDate) {
+    const date = targetDate instanceof Date ? targetDate : new Date(targetDate);
+    if (!Number.isFinite(date.getTime())) return false;
+    enterSimulation();
+    state.targetMs = date.getTime();
+    state.offsetMinutes = Math.round((state.targetMs - state.anchorMs) / MINUTE_MS);
+    slider.value = String(clampOffsetMinutes(state.offsetMinutes));
+    syncDisplay();
+    dispatch("jump");
+    return true;
+  }
+
+  function onDateJumpChange() {
+    if (!dateJumpInput || !dateJumpInput.value) return;
+    const parts = dateJumpInput.value.split("-").map(Number);
+    if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return;
+    const current = new Date(state.simulated ? state.targetMs : Date.now());
+    const jumped = new Date(parts[0], parts[1] - 1, parts[2], current.getHours(), current.getMinutes(), 0);
+    jumpToDate(jumped);
+  }
+
+  function onTimeSelectRequest(event) {
+    const targetTime = event && event.detail ? event.detail.targetTime : null;
+    if (targetTime) jumpToDate(targetTime);
+  }
+
   function renderControlState() {
     const ready = Boolean(state.observer);
     slider.disabled = !ready;
+    if (playBtn) playBtn.disabled = !ready;
+    if (speedSelect) speedSelect.disabled = !ready;
+    if (dateJumpInput) dateJumpInput.disabled = !ready;
     for (const button of presetButtons) button.disabled = !ready;
     for (const btn of resetButtons) {
       btn.hidden = !state.simulated;
@@ -305,6 +382,7 @@ export function createTimeControl(doc, hooks = {}) {
 
   function handleReset() {
     if (state.destroyed || !state.simulated) return;
+    stopTimelapse();
     state.simulated = false;
     state.anchorMs = Date.now();
     state.targetMs = state.anchorMs;
@@ -337,7 +415,14 @@ export function createTimeControl(doc, hooks = {}) {
   function destroy() {
     if (state.destroyed) return;
     state.destroyed = true;
+    stopTimelapse();
     slider.removeEventListener("input", handleScrubInput);
+    if (playBtn) playBtn.removeEventListener("click", toggleTimelapse);
+    if (speedSelect) speedSelect.removeEventListener("change", onSpeedChange);
+    if (dateJumpInput) dateJumpInput.removeEventListener("change", onDateJumpChange);
+    if (typeof win.removeEventListener === "function") {
+      win.removeEventListener("timeselectrequest", onTimeSelectRequest);
+    }
     for (const btn of resetButtons) {
       btn.removeEventListener("click", handleReset);
     }
@@ -348,6 +433,12 @@ export function createTimeControl(doc, hooks = {}) {
   }
 
   slider.addEventListener("input", handleScrubInput);
+  if (playBtn) playBtn.addEventListener("click", toggleTimelapse);
+  if (speedSelect) speedSelect.addEventListener("change", onSpeedChange);
+  if (dateJumpInput) dateJumpInput.addEventListener("change", onDateJumpChange);
+  if (typeof win.addEventListener === "function") {
+    win.addEventListener("timeselectrequest", onTimeSelectRequest);
+  }
   for (const btn of resetButtons) {
     btn.addEventListener("click", handleReset);
   }
@@ -367,6 +458,8 @@ export function createTimeControl(doc, hooks = {}) {
     setTimeZone,
     getTargetTime,
     isSimulating,
+    jumpToDate,
+    toggleTimelapse,
     destroy
   };
 }

@@ -2,14 +2,7 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8">
-  <script>
-    try {
-      if (localStorage.getItem('nightsky_scotopic') === 'true') {
-        document.documentElement.classList.add('scotopic-mode');
-        document.documentElement.setAttribute('data-theme', 'scotopic');
-      }
-    } catch (e) {}
-  </script>
+  <script src="./scotopic-boot.js"></script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Night Sky Right Now — a live stargazing instrument HUD with sky chart, sun and moon phases, ISS tracker, space weather, sky clarity and meteor shower countdowns.">
   <meta name="color-scheme" content="dark">
@@ -107,6 +100,18 @@
             <button type="button" class="btn btn-sm" data-preset="dawn" disabled>Dawn</button>
             <button type="button" class="btn btn-sm" data-preset="peak" disabled>Peak Darkness</button>
           </div>
+          <div class="timelapse-controls" role="group" aria-label="Timelapse and date controls">
+            <button type="button" id="time-play-toggle" class="btn btn-sm" aria-pressed="false" disabled>&#9654; Play</button>
+            <label class="sr-only" for="time-speed-select">Timelapse speed</label>
+            <select id="time-speed-select" class="input input-sm telemetry-normal" aria-label="Timelapse speed" disabled>
+              <option value="1">1&times;</option>
+              <option value="15">15&times;</option>
+              <option value="60" selected>60&times;</option>
+              <option value="360">360&times;</option>
+            </select>
+            <label class="sr-only" for="time-date-jump">Jump to date</label>
+            <input type="date" id="time-date-jump" class="input input-sm telemetry-normal" aria-label="Jump to date" disabled>
+          </div>
           <div id="simulation-pill" class="simulation-pill" hidden>
             <span class="simulation-pill-text telemetry-normal" id="simulation-pill-label">SIMULATION TIME: +00h 00m</span>
             <button type="button" id="reset-time" class="btn btn-sm simulation-reset" hidden>Reset to Now</button>
@@ -145,6 +150,21 @@
               <span class="score-meter-fill" id="score-meter-fill"></span>
             </div>
             <p class="plain-line" id="score-plain">Set your location to compute tonight's viewing conditions.</p>
+            <p class="telemetry-normal score-best-window" id="score-best-window">Best window tonight: —</p>
+            <div class="bortle-row">
+              <label for="bortle-select" class="telemetry-normal">Sky Darkness (Bortle)</label>
+              <select id="bortle-select" class="input input-sm telemetry-normal" aria-label="Select local Bortle light pollution class">
+                <option value="1">1 — Excellent dark site</option>
+                <option value="2">2 — Typical dark site</option>
+                <option value="3">3 — Rural sky</option>
+                <option value="4">4 — Rural / suburban</option>
+                <option value="5" selected>5 — Suburban sky</option>
+                <option value="6">6 — Bright suburban</option>
+                <option value="7">7 — Suburban / urban</option>
+                <option value="8">8 — City sky</option>
+                <option value="9">9 — Inner-city sky</option>
+              </select>
+            </div>
             <p class="telemetry-normal telemetry-strip" id="score-strip">MOON — · TWILIGHT — · CLOUDS —</p>
           </div>
         </article>
@@ -213,6 +233,7 @@
             <div class="fleet-tabs" id="fleet-selector" role="group" aria-label="Select tracked spacecraft">
               <button type="button" class="fleet-chip" data-fleet-key="iss" aria-pressed="true">[ ISS (Zarya) ]</button>
               <button type="button" class="fleet-chip" data-fleet-key="tiangong" aria-pressed="false">[ Tiangong (CSS) ]</button>
+              <button type="button" class="fleet-chip" data-fleet-key="hst" aria-pressed="false">[ Hubble (HST) ]</button>
               <button type="button" class="fleet-chip" data-fleet-key="starlink" aria-pressed="false">[ Bright Starlink Passes ]</button>
             </div>
             <div class="iss-map-frame">
@@ -240,6 +261,10 @@
               <span class="hud-tag pass-badge" id="iss-cloud-badge" hidden></span>
               <button type="button" class="pass-toggle" id="iss-show-pass" aria-pressed="false" disabled>Show Pass on Sky Chart</button>
             </div>
+            <details class="upcoming-passes-details">
+              <summary class="telemetry-normal">Upcoming Passes (Next 5)</summary>
+              <ul id="iss-upcoming-passes" class="pass-list" aria-label="Upcoming satellite passes with calendar export"></ul>
+            </details>
           </div>
         </article>
 
@@ -260,6 +285,14 @@
               <dt>Data updated</dt><dd class="telemetry" id="kp-updated">—</dd>
             </dl>
             <p class="telemetry-normal telemetry-strip" id="kp-strip">KP — · CLASS — · ODDS —</p>
+            <p class="telemetry-normal telemetry-strip" id="solar-wind-strip">BZ — · BT — · WIND —</p>
+            <div class="kp-forecast-wrap">
+              <span class="telemetry-normal kp-forecast-label">3-Day Kp Forecast</span>
+              <div id="kp-forecast-chart" class="kp-forecast-chart" role="img" aria-label="3-day geomagnetic Kp forecast bar chart"></div>
+            </div>
+            <div class="oval-map-frame">
+              <canvas id="aurora-oval-map" width="360" height="180" role="img" aria-label="OVATION auroral oval probability map with observer pin"></canvas>
+            </div>
           </div>
         </article>
 
@@ -293,6 +326,8 @@
               </div>
             </div>
             <p class="telemetry-normal telemetry-strip" id="clarity-strip">CLOUDS — % · HUMIDITY — %</p>
+            <p class="telemetry-normal telemetry-strip" id="clarity-dew-seeing">DEW SPREAD — · EST. SEEING —</p>
+            <div class="clarity-timeline" id="clarity-timeline" role="group" aria-label="Hourly cloud cover forecast timeline — select an hour to inspect"></div>
           </div>
         </article>
 
@@ -341,6 +376,7 @@
     </header>
     <div class="drawer-body">
       <p class="plain-line drawer-plain" id="drawer-plain">Select a celestial body on the chart or in the Visible Tonight list to inspect it.</p>
+      <div id="jupiter-moons-strip" class="jupiter-moons-strip" hidden></div>
       <p class="telemetry-normal telemetry-strip" id="drawer-strip">AZ — · ALT — · RA — · DEC — · MAG — · RISE — · SET —</p>
     </div>
   </aside>
@@ -392,7 +428,7 @@
         <span aria-hidden="true">·</span>
         <a href="https://open-meteo.com/" rel="noopener external" target="_blank">Open-Meteo</a>
         <span aria-hidden="true">·</span>
-        <a href="http://open-notify.org/" rel="noopener external" target="_blank">Open Notify</a>
+        <a href="https://wheretheiss.at/" rel="noopener external" target="_blank">WhereTheISS</a>
         <span aria-hidden="true">·</span>
         <span>Yale Bright Star Catalog</span>
       </p>
@@ -402,6 +438,8 @@
           <span aria-hidden="true">·</span>
           <a href="./terms.html">Terms of Service</a>
         </p>
+        <button type="button" id="wake-lock-btn" class="btn btn-sm" aria-pressed="false" title="Keep device screen awake during field observing">[ Stay Awake ]</button>
+        <button type="button" id="share-sky-btn" class="btn btn-sm" title="Copy or share a link to the current sky view">[ Share Sky ]</button>
         <button type="button" id="clear-data-btn" class="btn btn-sm footer-clear-btn" title="Clear all locally stored coordinates, weather cache, and UI preferences">[ 🗑️ Clear Saved Data ]</button>
       </div>
     </div>

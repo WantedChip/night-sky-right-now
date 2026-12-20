@@ -479,7 +479,8 @@ describe("pass-rise announcement composer", () => {
 
 describe("keyboard operability wiring (app.js)", () => {
   it("closes the target drawer on Escape while yielding to the open dialog", () => {
-    assert.match(appSource, /doc\.addEventListener\("keydown", \(event\) => \{/);
+    assert.match(appSource, /doc\.addEventListener\("keydown", onKeyDown\);/);
+    assert.match(appSource, /doc\.removeEventListener\("keydown", onKeyDown\);/);
     assert.match(appSource, /if \(event\.key !== "Escape" \|\| !drawerOpen\) return;/);
     assert.match(appSource, /if \(dialog && dialog\.open\) return;/);
     assert.match(appSource, /event\.preventDefault\(\);\s*\n\s*skyview\.clearSelection\(\);/);

@@ -1,3 +1,5 @@
+import { applyDeclination, computeMagneticDeclination } from "./wmm.js";
+
 export const COMPASS_BUTTON_LABEL = "[ 🧭 Look Up ]";
 export const COMPASS_ACTIVE_LABEL = "[ 🧭 Exit Compass ]";
 export const ORIENTATION_UNSUPPORTED_MESSAGE =
@@ -117,11 +119,17 @@ export function createOrientationController(doc, options = {}) {
     : STREAM_TIMEOUT_MS;
   const toastDurationMs = resolveDuration(opts.toastDurationMs, TOAST_DURATION_MS);
   const toastLeaveMs = resolveDuration(opts.toastLeaveMs, TOAST_LEAVE_MS);
+  const getObserverCoords = typeof opts.getObserverCoords === "function" ? opts.getObserverCoords : () => null;
+  const getManualCalibrationDeg = () => {
+    const raw = typeof opts.getCalibrationOffsetDeg === "function" ? Number(opts.getCalibrationOffsetDeg()) : 0;
+    return Number.isFinite(raw) ? raw : 0;
+  };
   const onReading = typeof opts.onReading === "function" ? opts.onReading : () => {};
 
   const state = { active: false, activating: false, streamTimer: null, destroyed: false };
   const emaFilter = { heading: null, pitch: null, roll: null };
   const liveToasts = [];
+  const leaveTimers = new Set();
   let hasReceivedHeading = false;
 
   function resetEmaFilter() {
@@ -141,6 +149,7 @@ export function createOrientationController(doc, options = {}) {
     if (!message) return;
     if (typeof opts.onAnnounce === "function") {
       opts.onAnnounce(message);
+      return;
     }
     const region = doc.getElementById ? doc.getElementById("a11y-live-region") : null;
     if (region) {
@@ -173,7 +182,11 @@ export function createOrientationController(doc, options = {}) {
 
   function leaveToast(toast) {
     toast.classList.add("is-leaving");
-    win.setTimeout(() => removeToast(toast), toastLeaveMs);
+    const timer = win.setTimeout(() => {
+      leaveTimers.delete(timer);
+      removeToast(toast);
+    }, toastLeaveMs);
+    leaveTimers.add(timer);
   }
 
   function removeToast(toast) {
@@ -204,10 +217,23 @@ export function createOrientationController(doc, options = {}) {
     if (rawHeading === null && !hasReceivedHeading) {
       return;
     }
+    const screenAngle =
+      win && win.screen && win.screen.orientation && Number.isFinite(win.screen.orientation.angle)
+        ? win.screen.orientation.angle
+        : 0;
+    let correctedHeading = rawHeading;
+    if (correctedHeading !== null) {
+      const coords = getObserverCoords();
+      const decl =
+        coords && Number.isFinite(coords.lat) && Number.isFinite(coords.lon)
+          ? computeMagneticDeclination(coords.lat, coords.lon)
+          : 0;
+      correctedHeading = applyDeclination(correctedHeading + screenAngle, decl + getManualCalibrationDeg());
+    }
     hasReceivedHeading = true;
     cancelStreamWatchdog();
     onReading({
-      alphaHeadingDeg: dampChannel("heading", rawHeading, emaSmoothAngle),
+      alphaHeadingDeg: dampChannel("heading", correctedHeading, emaSmoothAngle),
       pitchDeg: dampChannel("pitch", rawPitch, emaSmoothValue),
       rollDeg: dampChannel("roll", rawRoll, emaSmoothValue)
     });
@@ -304,6 +330,10 @@ export function createOrientationController(doc, options = {}) {
       win.clearTimeout(entry.timer);
       removeToast(entry.el);
     }
+    for (const timer of leaveTimers) {
+      win.clearTimeout(timer);
+    }
+    leaveTimers.clear();
     button.disabled = true;
     button.removeEventListener("click", clickHandler);
     if (typeof doc.removeEventListener === "function") {

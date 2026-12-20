@@ -1,6 +1,12 @@
 import {
+  classifyOpticalAid,
+  getBodyPosition,
+  getConstellationFor,
+  getExtendedVisibleBodies,
+  getJupiterMoons,
   getObserver,
   getMoonData,
+  getSolarElongation,
   getTwilightWindows,
   getMoonRiseSet,
   getMoonTransit,
@@ -11,21 +17,34 @@ import {
 import { createSkyView, equatorialToHorizontal, SCOTOPIC_MODE_CLASS } from "./lib/skyview.js";
 import { createTimeControl } from "./lib/timecontrol.js";
 import {
+  getLocalSolarEclipse,
+  getNextLunarApsis,
   getNextLunarEclipse,
+  getNextMaxElongation,
   getNextSolarEclipse,
   getSeasonEvents,
+  getUpcomingConjunctions,
   getUpcomingOppositions
 } from "./lib/events.js";
 import { loadStoredLocation } from "./lib/location.js";
-import { createTleCache } from "./lib/tle-cache.js";
+import { createTleCache, TRACKED_TARGETS, storageKey as tleStorageKey } from "./lib/tle-cache.js";
 import {
   createIssTracker,
   createIssPassPlanner,
   createSatelliteFleet
 } from "./lib/satellites.js";
-import { createAuroraFeed, createSpaceWeatherCard } from "./lib/aurora.js";
+import {
+  createAuroraFeed,
+  createSolarWindForecastFeed,
+  createSpaceWeatherCard
+} from "./lib/aurora.js";
 import { createSkyClarityFeed, createSkyClarityCard } from "./lib/skyclarity.js";
-import { createStargazeScoreCard } from "./lib/stargazescore.js";
+import { createStargazeScoreCard, loadBortleClass } from "./lib/stargazescore.js";
+import {
+  buildShareUrl,
+  createWakeLockController,
+  parseShareParams
+} from "./lib/export.js";
 import {
   alphaHeadingToFacingBearing,
   createOrientationController
@@ -229,13 +248,20 @@ export function composeTargetPlain(detail) {
   const direction = describeCompassDirection(detail.azimuth);
   const altitudePhrase = describeAltitudePhrase(detail.altitude);
   const brightness = describeBrightness(detail.magnitude) || "Naked Eye";
+  const aidLabel = detail.opticalAid || classifyOpticalAid({
+    magnitude: detail.magnitude,
+    bortleClass: Number.isFinite(detail.bortleClass) ? detail.bortleClass : 5,
+    elongationDeg: Number.isFinite(detail.elongationDeg) ? detail.elongationDeg : null,
+    body: detail.name || detail.body || null,
+    sunAltitudeDeg: Number.isFinite(detail.sunAltitudeDeg) ? detail.sunAltitudeDeg : null
+  }).label;
   if (detail.altitude <= 0 || !direction || !altitudePhrase) {
-    return `${detail.displayName} is below the horizon right now. ${brightness} \u2022 Naked Eye.`;
+    return `${detail.displayName} is below the horizon right now. ${brightness} \u2022 ${aidLabel}.`;
   }
   const constellationSentence = detail.constellation
     ? ` Within ${detail.constellation}.`
     : "";
-  return `Look ${direction}, ${altitudePhrase}. ${brightness} \u2022 Naked Eye.${constellationSentence}`;
+  return `Look ${direction}, ${altitudePhrase}. ${brightness} \u2022 ${aidLabel}.${constellationSentence}`;
 }
 
 export function composeTargetStrip(detail, timeZone = null) {
@@ -593,7 +619,15 @@ export function mergeSeasonEvents(currentYearSeasons, nextYearSeasons, nowMs) {
 }
 
 export function assembleCelestialEvents(
-  { seasons = {}, solarEclipse = null, lunarEclipse = null, oppositions = [] },
+  {
+    seasons = {},
+    solarEclipse = null,
+    lunarEclipse = null,
+    oppositions = [],
+    conjunctions = [],
+    lunarApsis = null,
+    elongations = []
+  },
   nowMs,
   horizonDays = EVENT_LIST_HORIZON_DAYS
 ) {
@@ -612,7 +646,14 @@ export function assembleCelestialEvents(
     push(seasons?.[key] ?? null, label, "season");
   }
   if (solarEclipse && solarEclipse.peak instanceof Date) {
-    push(solarEclipse.peak, eclipseEventLabel(solarEclipse.kind, "solar") || "Solar Eclipse", "eclipse-solar");
+    const pct = Number.isFinite(solarEclipse.obscuration)
+      ? ` (${Math.round(solarEclipse.obscuration * 100)}% local)`
+      : "";
+    push(
+      solarEclipse.peak,
+      (eclipseEventLabel(solarEclipse.kind, "solar") || "Solar Eclipse") + pct,
+      "eclipse-solar"
+    );
   }
   if (lunarEclipse && lunarEclipse.peak instanceof Date) {
     push(lunarEclipse.peak, eclipseEventLabel(lunarEclipse.kind, "lunar") || "Lunar Eclipse", "eclipse-lunar");
@@ -621,6 +662,28 @@ export function assembleCelestialEvents(
     for (const opposition of oppositions) {
       if (opposition && typeof opposition.body === "string") {
         push(opposition.time, `${opposition.body} Opposition`, "opposition");
+      }
+    }
+  }
+  if (Array.isArray(conjunctions)) {
+    for (const conj of conjunctions.slice(0, 3)) {
+      if (conj && conj.bodyA && conj.bodyB) {
+        const sep = Number.isFinite(conj.separationDegrees)
+          ? ` (${conj.separationDegrees.toFixed(1)}\u00B0)`
+          : "";
+        push(conj.time, `${conj.bodyA}–${conj.bodyB} Conjunction${sep}`, "conjunction");
+      }
+    }
+  }
+  if (lunarApsis && lunarApsis.time instanceof Date) {
+    const label = lunarApsis.kind === "perigee" ? "Lunar Perigee (Supermoon)" : "Lunar Apogee (Micromoon)";
+    push(lunarApsis.time, label, "lunar-apsis");
+  }
+  if (Array.isArray(elongations)) {
+    for (const el of elongations) {
+      if (el && el.body && el.time instanceof Date) {
+        const deg = Number.isFinite(el.elongationDeg) ? ` (${Math.round(el.elongationDeg)}\u00B0)` : "";
+        push(el.time, `${el.body} Greatest ${el.visibility === "morning" ? "Morning" : "Evening"} Elongation${deg}`, "elongation");
       }
     }
   }
@@ -689,6 +752,7 @@ function createDashboard(doc, options = {}) {
   };
 
   let loadingShowers = false;
+  let destroyed = false;
 
   function emitRadiant(marker) {
     const key = marker ? `${marker.name}|${marker.raDeg}|${marker.decDeg}` : "null";
@@ -701,7 +765,7 @@ function createDashboard(doc, options = {}) {
   }
 
   function loadShowers() {
-    if (state.showers || loadingShowers) return;
+    if (destroyed || state.showers || loadingShowers) return;
     const now = Date.now();
     if (state.showersFailedAtMs && now - state.showersFailedAtMs < SHOWER_CATALOG_RETRY_MS) return;
     loadingShowers = true;
@@ -712,12 +776,14 @@ function createDashboard(doc, options = {}) {
       })
       .then((payload) => {
         loadingShowers = false;
+        if (destroyed) return;
         state.showers = parseShowerCalendar(payload);
         state.showersFailedAtMs = 0;
         update(getTime());
       })
       .catch(() => {
         loadingShowers = false;
+        if (destroyed) return;
         state.showersFailedAtMs = Date.now();
         if (!state.observer) renderStandbyCards();
         else els.meteorPlain.textContent = "Shower calendar unavailable — retrying shortly.";
@@ -881,8 +947,9 @@ function createDashboard(doc, options = {}) {
     } catch {
     }
     try {
-      pieces.solarEclipse = getNextSolarEclipse(now);
+      pieces.solarEclipse = getLocalSolarEclipse(now, state.observer) || getNextSolarEclipse(now);
     } catch {
+      try { pieces.solarEclipse = getNextSolarEclipse(now); } catch {}
     }
     try {
       pieces.lunarEclipse = getNextLunarEclipse(now);
@@ -890,6 +957,21 @@ function createDashboard(doc, options = {}) {
     }
     try {
       pieces.oppositions = getUpcomingOppositions(now);
+    } catch {
+    }
+    try {
+      pieces.conjunctions = getUpcomingConjunctions(now, state.observer, 60);
+    } catch {
+    }
+    try {
+      pieces.lunarApsis = getNextLunarApsis(now);
+    } catch {
+    }
+    try {
+      pieces.elongations = [
+        getNextMaxElongation("Mercury", now),
+        getNextMaxElongation("Venus", now)
+      ].filter(Boolean);
     } catch {
     }
     const items = assembleCelestialEvents(pieces, now.getTime());
@@ -935,12 +1017,23 @@ function createDashboard(doc, options = {}) {
     const peakLabel = `${formatDateShort(peakDate, state.timeZone)} ${formatClock(peakDate, state.timeZone)}`;
     const fadingName = resolved.fadingActive ? resolved.fadingActive.shower.name : null;
 
+    const peakMoon = (() => {
+      try {
+        const m = getMoonData(peakDate, state.observer);
+        const pct = Math.round(m.illuminationFraction * 100);
+        if (pct >= 75) return ` Moon interference: high (${pct}% lit).`;
+        if (pct >= 40) return ` Moon interference: moderate (${pct}% lit).`;
+        return ` Moon interference: low (${pct}% lit).`;
+      } catch {
+        return "";
+      }
+    })();
     els.meteorPlain.textContent = composeShowerPlain({
       name: shower.name,
       deltaMs,
       peakDateLabel: formatDateShort(peakDate, state.timeZone),
       ratePhrase: rate.phrase,
-      adviceText: composeRadiantAdvice(shower.radiant.raDeg, shower.radiant.decDeg, now),
+      adviceText: composeRadiantAdvice(shower.radiant.raDeg, shower.radiant.decDeg, now) + peakMoon,
       featuredActive: resolved.featuredActive,
       fadingName
     });
@@ -1050,6 +1143,7 @@ function createDashboard(doc, options = {}) {
     update,
     applyLocation,
     destroy() {
+      destroyed = true;
       if (typeof win.clearInterval === "function") win.clearInterval(intervalId);
       if (typeof win.removeEventListener === "function") {
         win.removeEventListener("locationchange", onLocationChange);
@@ -1115,10 +1209,7 @@ function createSkyViewController(doc, options = {}) {
   const skyview = createSkyView(canvas, targetHooks);
   const toggleButton = byId("toggle-asterisms") || byId("sky-layers-toggle");
 
-  let overlaysEnabled = readOverlayPreference(win.localStorage || {
-    getItem: () => null,
-    setItem: () => {}
-  });
+  let overlaysEnabled = readOverlayPreference(safeWindowStorage(win));
   skyview.setOverlaysEnabled(overlaysEnabled);
 
   function announce(message) {
@@ -1130,10 +1221,81 @@ function createSkyViewController(doc, options = {}) {
   }
 
   function fillDrawer(detail) {
-    els.drawerKind.textContent = `[ ${detail.kindTag} ]`;
-    els.drawerTitle.textContent = detail.displayName;
-    els.drawerPlain.textContent = composeTargetPlain(detail);
-    els.drawerStrip.textContent = composeTargetStrip(detail, timeZone);
+    const moment = getTime();
+    const obs = observerForList();
+    let sunAlt = null;
+    if (obs) {
+      try { sunAlt = getBodyPosition("Sun", moment, obs).altitude; } catch {}
+    }
+    const elongationDeg =
+      detail.kind === "body" && detail.name ? getSolarElongation(detail.name, moment) : null;
+    const fullCon =
+      !detail.constellation && Number.isFinite(detail.rightAscension) && Number.isFinite(detail.declination)
+        ? getConstellationFor(detail.rightAscension, detail.declination)?.name || null
+        : detail.constellation;
+    const enriched = {
+      ...detail,
+      constellation: fullCon,
+      bortleClass: loadBortleClass(safeWindowStorage(win)),
+      elongationDeg,
+      sunAltitudeDeg: sunAlt
+    };
+    els.drawerKind.textContent = `[ ${enriched.kindTag} ]`;
+    els.drawerTitle.textContent = enriched.displayName;
+    els.drawerPlain.textContent = composeTargetPlain(enriched);
+    els.drawerStrip.textContent = composeTargetStrip(enriched, timeZone);
+
+    const moonsStrip = byId("jupiter-moons-strip");
+    if (moonsStrip) {
+      if (detail.kind === "body" && detail.name === "Jupiter") {
+        const moons = getJupiterMoons(moment);
+        if (moons && moons.length && typeof doc.createElementNS === "function") {
+          const ns = "http://www.w3.org/2000/svg";
+          const svg = doc.createElementNS(ns, "svg");
+          svg.setAttribute("viewBox", "-120 -18 240 36");
+          svg.setAttribute("role", "img");
+          svg.setAttribute("aria-label", "Galilean moons positions relative to Jupiter");
+          svg.setAttribute("class", "jupiter-moons-svg");
+          const jup = doc.createElementNS(ns, "circle");
+          jup.setAttribute("cx", "0");
+          jup.setAttribute("cy", "0");
+          jup.setAttribute("r", "6");
+          jup.setAttribute("class", "jm-jupiter");
+          svg.appendChild(jup);
+          const scale = 32;
+          for (const m of moons) {
+            const cx = Math.max(-108, Math.min(108, m.x * scale));
+            const dot = doc.createElementNS(ns, "circle");
+            dot.setAttribute("cx", cx.toFixed(1));
+            dot.setAttribute("cy", "0");
+            dot.setAttribute("r", "2.4");
+            dot.setAttribute("class", "jm-moon");
+            svg.appendChild(dot);
+            const lbl = doc.createElementNS(ns, "text");
+            lbl.setAttribute("x", cx.toFixed(1));
+            lbl.setAttribute("y", m.x >= 0 ? "13" : "-9");
+            lbl.setAttribute("text-anchor", "middle");
+            lbl.setAttribute("class", "jm-label");
+            lbl.textContent = m.name[0];
+            svg.appendChild(lbl);
+          }
+          moonsStrip.textContent = "";
+          const caption = doc.createElement("span");
+          caption.className = "telemetry-normal jm-caption";
+          caption.textContent =
+            "GALILEAN MOONS: " +
+            moons.map((m) => `${m.name[0]} ${m.x >= 0 ? "E" : "W"}`).join(" · ");
+          moonsStrip.append(svg, caption);
+          moonsStrip.hidden = false;
+        } else {
+          moonsStrip.hidden = true;
+          moonsStrip.textContent = "";
+        }
+      } else {
+        moonsStrip.hidden = true;
+        moonsStrip.textContent = "";
+      }
+    }
   }
 
   function openDrawer(detail) {
@@ -1201,7 +1363,7 @@ function createSkyViewController(doc, options = {}) {
       ? Array.prototype.indexOf.call(els.bodiesList.querySelectorAll(".body-row"), focusedRow)
       : -1;
     const visible = locationRecord
-      ? getVisibleBodies(moment, observerForList())
+      ? getExtendedVisibleBodies(moment, observerForList())
       : [];
     els.bodiesList.textContent = "";
     if (!visible.length) {
@@ -1308,13 +1470,7 @@ function createSkyViewController(doc, options = {}) {
     event.preventDefault();
     skyview.clearSelection();
   };
-  doc.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || !drawerOpen) return;
-    const dialog = byId("location-dialog");
-    if (dialog && dialog.open) return;
-    event.preventDefault();
-    skyview.clearSelection();
-  });
+  doc.addEventListener("keydown", onKeyDown);
   const onDocumentClick = (event) => {
     if (!drawerOpen || !els.drawer) return;
     const target = event.target;
@@ -1337,7 +1493,7 @@ function createSkyViewController(doc, options = {}) {
   const onToggleClick = () => {
     overlaysEnabled = !overlaysEnabled;
     skyview.setOverlaysEnabled(overlaysEnabled);
-    writeOverlayPreference(win.localStorage, overlaysEnabled);
+    writeOverlayPreference(safeWindowStorage(win), overlaysEnabled);
     syncToggleButton();
   };
 
@@ -1559,8 +1715,10 @@ function bootstrapSatelliteFleet(doc, onTrajectoryToggle, getTime, onSelectionCh
 
 function bootstrapSpaceWeather(doc, getTime) {
   if (!doc.getElementById("card-space-weather")) return null;
-  const feed = createAuroraFeed({ fetchImpl: boundFetch(doc.defaultView) });
-  return { card: createSpaceWeatherCard({ doc, feed, getTime }), feed };
+  const bound = boundFetch(doc.defaultView);
+  const feed = createAuroraFeed({ fetchImpl: bound });
+  const proFeed = createSolarWindForecastFeed({ fetchImpl: bound });
+  return { card: createSpaceWeatherCard({ doc, feed, proFeed, getTime }), feed, proFeed };
 }
 
 function bootstrapSkyClarity(doc, getTime) {
@@ -1576,6 +1734,10 @@ function bootstrapOrientation(doc, skyView, options = {}) {
   const opts = options || {};
   return createOrientationController(doc, {
     onAnnounce: (message) => announceToRegion(doc, win, message),
+    getObserverCoords: () => {
+      const rec = loadStoredLocation();
+      return rec && Number.isFinite(rec.lat) && Number.isFinite(rec.lon) ? rec : null;
+    },
     onReading(reading) {
       if (reading) {
         if (headingBeforeCompass === null) headingBeforeCompass = skyView.getHeading();
@@ -1611,9 +1773,14 @@ export function registerServiceWorker(win = window, options = {}) {
     typeof opts.scriptUrl === "string" ? opts.scriptUrl : SERVICE_WORKER_SCRIPT_URL;
   const onSuccess = typeof opts.onSuccess === "function" ? opts.onSuccess : () => {};
   const onError = typeof opts.onError === "function" ? opts.onError : () => {};
-  win.addEventListener("load", () => {
+  const registerNow = () => {
     nav.serviceWorker.register(scriptUrl, { type: "module" }).then(onSuccess, onError);
-  });
+  };
+  if (win.document && win.document.readyState === "complete") {
+    registerNow();
+  } else {
+    win.addEventListener("load", registerNow);
+  }
   return { scriptUrl };
 }
 
@@ -1660,10 +1827,7 @@ export function clearAllSavedData(storage, win) {
         "nightsky_scotopic",
         "nightsky_weather_data",
         "nightsky_aurora_data",
-        "nightsky_tle_25544",
-        "nightsky_tle_48274",
-        "nightsky_tle_starlink",
-        "nightsky_tle_iss"
+        ...TRACKED_TARGETS.map((target) => tleStorageKey(target.satId))
       ];
       for (const k of keys) {
         try {
@@ -1694,12 +1858,20 @@ export function clearAllSavedData(storage, win) {
   }
 }
 
+function safeWindowStorage(win) {
+  try {
+    return win && win.localStorage ? win.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
 export function initClearDataButton(doc = document, win = doc ? doc.defaultView : null, options = {}) {
   if (!doc) return null;
   const button = doc.getElementById(CLEAR_DATA_BUTTON_ID);
   if (!button) return null;
   const opts = (options && options.clearData) ? options.clearData : (options || {});
-  const storage = opts.storage !== undefined ? opts.storage : (win ? win.localStorage : null);
+  const storage = opts.storage !== undefined ? opts.storage : safeWindowStorage(win);
   const handleClear = () => {
     if (typeof opts.onClear === "function") {
       opts.onClear();
@@ -1720,7 +1892,7 @@ export function initScotopicToggle(doc = document, win = doc ? doc.defaultView :
   const button = doc.getElementById("scotopic-toggle");
   if (!button) return null;
   const opts = (options && options.scotopic) ? options.scotopic : (options || {});
-  const storage = opts.storage !== undefined ? opts.storage : win.localStorage;
+  const storage = opts.storage !== undefined ? opts.storage : safeWindowStorage(win);
   let active = false;
   function render() {
     button.setAttribute("aria-pressed", active ? "true" : "false");
@@ -2008,6 +2180,81 @@ export function initApp(doc = document, options = {}) {
   const scotopic = initScotopicToggle(doc, win);
   const stickyHeader = initStickyHeaderObserver(doc, win);
   const clearData = initClearDataButton(doc, win, options);
+  const wakeLock = createWakeLockController(doc, win);
+  const wakeLockBtn = doc.getElementById("wake-lock-btn");
+  const onWakeLockClick = async () => {
+    const res = await wakeLock.toggle();
+    if (wakeLockBtn) {
+      wakeLockBtn.setAttribute("aria-pressed", String(res.active));
+      wakeLockBtn.textContent = res.active ? "[ Awake: ON ]" : "[ Stay Awake ]";
+    }
+    announceToRegion(
+      doc,
+      win,
+      res.active
+        ? "Screen wake lock enabled."
+        : res.supported
+          ? "Screen wake lock released."
+          : "Screen wake lock is not supported in this browser mode."
+    );
+  };
+  if (wakeLockBtn) {
+    if (!wakeLock.isSupported()) {
+      wakeLockBtn.disabled = true;
+      wakeLockBtn.title = "Screen Wake Lock is not supported in this browser.";
+    } else {
+      wakeLockBtn.addEventListener("click", onWakeLockClick);
+    }
+  }
+
+  const shareSkyBtn = doc.getElementById("share-sky-btn");
+  const onShareSkyClick = async () => {
+    const loc = loadStoredLocation();
+    const sel = sky && typeof sky.getSelection === "function" ? sky.getSelection() : null;
+    const url = buildShareUrl({
+      baseUrl: win.location ? win.location.href : "https://nightsky.local/",
+      lat: loc ? loc.lat : null,
+      lon: loc ? loc.lon : null,
+      timeMs: isFrozen() ? getTime().getTime() : null,
+      target: sel ? sel.name : null,
+      scotopic: Boolean(doc.body && doc.body.classList && doc.body.classList.contains(SCOTOPIC_MODE_CLASS))
+    });
+    const nav = win.navigator;
+    if (nav && typeof nav.share === "function") {
+      try {
+        await nav.share({ title: "Night Sky Right Now", url });
+        return;
+      } catch {
+      }
+    }
+    if (nav && nav.clipboard && typeof nav.clipboard.writeText === "function") {
+      try {
+        await nav.clipboard.writeText(url);
+        announceToRegion(doc, win, "Shareable sky link copied to clipboard.");
+        if (shareSkyBtn) {
+          shareSkyBtn.textContent = "[ Link Copied ]";
+          win.setTimeout(() => { shareSkyBtn.textContent = "[ Share Sky ]"; }, 1800);
+        }
+        return;
+      } catch {
+      }
+    }
+    announceToRegion(doc, win, "Unable to copy share link in this browser.");
+  };
+  if (shareSkyBtn) shareSkyBtn.addEventListener("click", onShareSkyClick);
+
+  try {
+    const shared = win.location ? parseShareParams(win.location.search) : null;
+    if (shared) {
+      if (shared.scotopic) {
+        applyScotopicMode(doc, true);
+      }
+      if (shared.timeMs && timeControl && typeof timeControl.jumpToDate === "function") {
+        timeControl.jumpToDate(new Date(shared.timeMs));
+      }
+    }
+  } catch {
+  }
 
   function destroy() {
     if (typeof win.clearInterval === "function") win.clearInterval(passRiseIntervalId);
@@ -2030,6 +2277,9 @@ export function initApp(doc = document, options = {}) {
     if (scotopic && typeof scotopic.dispose === "function") scotopic.dispose();
     if (stickyHeader && typeof stickyHeader.destroy === "function") stickyHeader.destroy();
     if (clearData && typeof clearData.dispose === "function") clearData.dispose();
+    if (wakeLockBtn) wakeLockBtn.removeEventListener("click", onWakeLockClick);
+    if (shareSkyBtn) shareSkyBtn.removeEventListener("click", onShareSkyClick);
+    if (wakeLock && typeof wakeLock.destroy === "function") wakeLock.destroy();
   }
 
   const app = { dashboard, sky, timeControl, issTracker, issPassPlanner, satelliteFleet, spaceWeather, skyClarity, stargazeScore, orientation, offlineBanner, serviceWorker, errorBoundary, scotopic };

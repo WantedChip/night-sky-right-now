@@ -768,3 +768,18 @@ test("manual cardinal controls exit compass orientation mode and restore dormant
   controller.destroy();
 });
 
+test("notifySensorUnavailable delegates to onAnnounce without duplicate direct live-region writes", () => {
+  const env = createEnvironment({});
+  const announced = [];
+  const controller = createOrientationController(env.doc, {
+    ...env.controllerOptions,
+    onAnnounce: (msg) => announced.push(msg)
+  });
+
+  controller.notifySensorUnavailable("Sensor denied.");
+  assert.deepEqual(announced, ["Sensor denied."]);
+  assert.equal(env.liveRegion.textContent, "", "direct live-region mutation must be skipped when onAnnounce handles it");
+
+  controller.destroy();
+});
+
