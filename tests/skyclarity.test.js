@@ -237,7 +237,7 @@ test("buildForecastUrl emits the phase-specified query and validates coordinates
   assert.equal(
     buildForecastUrl(LAT, LON),
     "https://api.open-meteo.com/v1/forecast?latitude=48.137&longitude=11.575" +
-      "&hourly=cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility,relative_humidity_2m" +
+      "&hourly=cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility,relative_humidity_2m,temperature_2m,dew_point_2m,wind_speed_10m,wind_gusts_10m,precipitation_probability,wind_speed_250hPa" +
       "&forecast_days=2&timezone=auto"
   );
   assert.throws(() => buildForecastUrl(Number.NaN, LON), TypeError);
@@ -290,7 +290,13 @@ test("parseHourlySeries coerces numeric strings, tolerates nulls and rejects str
     cloudCoverMid: null,
     cloudCoverHigh: 25,
     visibilityM: 10000,
-    humidity: 70
+    humidity: 70,
+    temperatureC: null,
+    dewPointC: null,
+    windSpeedKmh: null,
+    windGustKmh: null,
+    precipProbPct: null,
+    jetStreamKmh: null
   });
   assert.equal(tolerant[1].cloudCover, 20);
   assert.equal(tolerant[1].cloudCoverLow, null);
@@ -863,4 +869,37 @@ test("sky clarity card requires its full element set", () => {
     });
     assert.equal(card, null, `${id} is mandatory`);
   }
+});
+
+test("sky clarity card ignores stale responses after location change or destroy", async () => {
+  const env = createCardEnvironment();
+  let resolveFirst;
+  let call = 0;
+  const feed = {
+    getWeather: () => {
+      call += 1;
+      if (call === 1) {
+        return new Promise((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.reject(new Error("down"));
+    }
+  };
+  const controller = createSkyClarityCard({
+    doc: env.doc,
+    feed,
+    getTime: () => new Date(T1_MS),
+    pollMs: 60000
+  });
+  env.win.fire("locationchange", { lat: LAT, lon: LON });
+  env.win.fire("locationchange", null);
+  resolveFirst(snapshotFromPayload());
+  await flush();
+  assert.equal(env.els["cloud-cover"].textContent, "", "stale response after clearing location must not overwrite standby");
+
+  env.win.fire("locationchange", { lat: LAT, lon: LON });
+  controller.destroy();
+  await flush();
+  assert.equal(env.timeouts.length, 0, "failed fetch resolving after destroy must not arm retry timer");
 });

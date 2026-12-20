@@ -11,6 +11,14 @@ export const SKY_CLARITY_HOURLY_VARIABLES = [
   "visibility",
   "relative_humidity_2m"
 ];
+export const SKY_CLARITY_EXTRA_VARIABLES = [
+  "temperature_2m",
+  "dew_point_2m",
+  "wind_speed_10m",
+  "wind_gusts_10m",
+  "precipitation_probability",
+  "wind_speed_250hPa"
+];
 export const FORECAST_DAYS = 2;
 export const SKY_CLARITY_TTL_MS = 3600000;
 export const SKY_CLARITY_STORAGE_KEY = "nightsky_weather_data";
@@ -29,12 +37,18 @@ export const GOOD_MAX_LAYER_CLOUD_PCT = 45;
 export const CONDENSATION_RH_PCT = 90;
 
 const HOURLY_COLUMNS = [
-  { key: "cloud_cover", field: "cloudCover", min: 0, max: 100 },
-  { key: "cloud_cover_low", field: "cloudCoverLow", min: 0, max: 100 },
-  { key: "cloud_cover_mid", field: "cloudCoverMid", min: 0, max: 100 },
-  { key: "cloud_cover_high", field: "cloudCoverHigh", min: 0, max: 100 },
-  { key: "visibility", field: "visibilityM", min: 0, max: Number.POSITIVE_INFINITY },
-  { key: "relative_humidity_2m", field: "humidity", min: 0, max: 100 }
+  { key: "cloud_cover", field: "cloudCover", min: 0, max: 100, required: true },
+  { key: "cloud_cover_low", field: "cloudCoverLow", min: 0, max: 100, required: true },
+  { key: "cloud_cover_mid", field: "cloudCoverMid", min: 0, max: 100, required: true },
+  { key: "cloud_cover_high", field: "cloudCoverHigh", min: 0, max: 100, required: true },
+  { key: "visibility", field: "visibilityM", min: 0, max: Number.POSITIVE_INFINITY, required: true },
+  { key: "relative_humidity_2m", field: "humidity", min: 0, max: 100, required: true },
+  { key: "temperature_2m", field: "temperatureC", min: -90, max: 70, required: false },
+  { key: "dew_point_2m", field: "dewPointC", min: -90, max: 60, required: false },
+  { key: "wind_speed_10m", field: "windSpeedKmh", min: 0, max: 300, required: false },
+  { key: "wind_gusts_10m", field: "windGustKmh", min: 0, max: 400, required: false },
+  { key: "precipitation_probability", field: "precipProbPct", min: 0, max: 100, required: false },
+  { key: "wind_speed_250hPa", field: "jetStreamKmh", min: 0, max: 500, required: false }
 ];
 
 const NAIVE_LOCAL_HOUR = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/;
@@ -74,9 +88,10 @@ export function buildForecastUrl(
   endpoint = OPEN_METEO_FORECAST_ENDPOINT
 ) {
   validateCoordinates(latitude, longitude);
+  const allVars = [...SKY_CLARITY_HOURLY_VARIABLES, ...SKY_CLARITY_EXTRA_VARIABLES];
   return (
     `${endpoint}?latitude=${latitude}&longitude=${longitude}` +
-    `&hourly=${SKY_CLARITY_HOURLY_VARIABLES.join(",")}` +
+    `&hourly=${allVars.join(",")}` +
     `&forecast_days=${FORECAST_DAYS}&timezone=auto`
   );
 }
@@ -138,9 +153,13 @@ export function parseHourlySeries(payload) {
   for (const column of HOURLY_COLUMNS) {
     const raw = hourly[column.key];
     if (!Array.isArray(raw) || raw.length !== count) {
-      throw new TypeError(
-        `Open-Meteo hourly series "${column.key}" is missing or misaligned.`
-      );
+      if (column.required) {
+        throw new TypeError(
+          `Open-Meteo hourly series "${column.key}" is missing or misaligned.`
+        );
+      }
+      seriesByField[column.field] = new Array(count).fill(null);
+      continue;
     }
     seriesByField[column.field] = raw.map((value) =>
       clampFieldValue(value, column.min, column.max)
@@ -221,17 +240,68 @@ export function classifyClarity(view) {
   return { ...CLARITY_RATINGS.fair };
 }
 
+export function estimateDewPointSpread(view) {
+  if (!view || !Number.isFinite(view.temperatureC) || !Number.isFinite(view.dewPointC)) {
+    return null;
+  }
+  const spreadC = view.temperatureC - view.dewPointC;
+  const risk = spreadC < 2 ? "severe" : spreadC < 4 ? "moderate" : "low";
+  return { spreadC: Math.round(spreadC * 10) / 10, risk };
+}
+
+export function estimateSeeingFromJetStream(jetStreamKmh, surfaceGustKmh = null) {
+  if (!Number.isFinite(jetStreamKmh)) return null;
+  const gustPenalty = Number.isFinite(surfaceGustKmh) && surfaceGustKmh > 25 ? 1 : 0;
+  let rating;
+  if (jetStreamKmh < 55) rating = 5;
+  else if (jetStreamKmh < 90) rating = 4;
+  else if (jetStreamKmh < 130) rating = 3;
+  else if (jetStreamKmh < 175) rating = 2;
+  else rating = 1;
+  rating = Math.max(1, rating - gustPenalty);
+  const labels = { 5: "Excellent", 4: "Good", 3: "Average", 2: "Poor", 1: "Bad" };
+  return { rating, label: labels[rating] };
+}
+
+export function composeDewSeeingLine(view) {
+  const parts = [];
+  const dew = estimateDewPointSpread(view);
+  if (dew) {
+    const riskTag = dew.risk === "severe" ? " (DEW RISK)" : dew.risk === "moderate" ? " (WATCH)" : "";
+    parts.push(`DEW SPREAD ${dew.spreadC.toFixed(1)}\u00B0C${riskTag}`);
+  }
+  const seeing = view ? estimateSeeingFromJetStream(view.jetStreamKmh, view.windGustKmh) : null;
+  if (seeing) {
+    parts.push(`EST. SEEING ${seeing.rating}/5 ${seeing.label.toUpperCase()}`);
+  }
+  if (view && Number.isFinite(view.windSpeedKmh)) {
+    parts.push(`WIND ${Math.round(view.windSpeedKmh)} KM/H`);
+  }
+  if (view && Number.isFinite(view.precipProbPct)) {
+    parts.push(`PRECIP ${Math.round(view.precipProbPct)}%`);
+  }
+  return parts.length ? parts.join(" \u00B7 ") : "DEW SPREAD \u2014 \u00B7 EST. SEEING \u2014";
+}
+
 export function condensationState(samples, whenMs, threshold = CONDENSATION_RH_PCT) {
   if (!Array.isArray(samples) || samples.length === 0 || !Number.isFinite(whenMs)) {
     return null;
   }
   const current = interpolateAt(samples, whenMs);
-  if (current && Number.isFinite(current.humidity) && current.humidity >= threshold) {
+  const currentDew = estimateDewPointSpread(current);
+  if (
+    (currentDew && currentDew.spreadC < 2) ||
+    (current && Number.isFinite(current.humidity) && current.humidity >= threshold)
+  ) {
     return { active: true, at: null };
   }
   for (const sample of samples) {
     if (sample.time.getTime() <= whenMs) continue;
-    if (Number.isFinite(sample.humidity) && sample.humidity >= threshold) {
+    const dew = estimateDewPointSpread(sample);
+    if (
+      (dew && dew.spreadC < 2) ||
+      (Number.isFinite(sample.humidity) && sample.humidity >= threshold)
+    ) {
       return { active: false, at: sample.time };
     }
   }
@@ -390,7 +460,11 @@ function deserializeRecord(rawText) {
     const seriesByField = {};
     for (const column of HOURLY_COLUMNS) {
       const rawSeries = raw[column.field];
-      if (!Array.isArray(rawSeries) || rawSeries.length !== times.length) return null;
+      if (!Array.isArray(rawSeries) || rawSeries.length !== times.length) {
+        if (column.required) return null;
+        seriesByField[column.field] = new Array(times.length).fill(null);
+        continue;
+      }
       seriesByField[column.field] = rawSeries.map((value) =>
         value === null ? null : clampFieldValue(value, column.min, column.max)
       );
@@ -560,6 +634,8 @@ export function createSkyClarityCard({
     highValue: byId("clarity-high-value")
   };
   if (Object.values(els).some((el) => !el)) return null;
+  const timelineEl = byId("clarity-timeline");
+  const dewSeeingEl = byId("clarity-dew-seeing");
 
   const standby = new Map();
   for (const [key, el] of Object.entries(els)) {
@@ -571,7 +647,7 @@ export function createSkyClarityCard({
     });
   }
 
-  const state = { observer: null, snapshot: null };
+  const state = { observer: null, snapshot: null, destroyed: false, requestToken: 0 };
 
   let retryTimerId = null;
 
@@ -629,6 +705,64 @@ export function createSkyClarityCard({
     setLayer(els.midFill, els.midValue, view ? view.cloudCoverMid : null);
     setLayer(els.highFill, els.highValue, view ? view.cloudCoverHigh : null);
     els.strip.textContent = composeClarityStrip(view || {});
+    if (dewSeeingEl) dewSeeingEl.textContent = composeDewSeeingLine(view || {});
+    renderTimeline(momentMs);
+  }
+
+  function renderTimeline(activeMs) {
+    if (!timelineEl || !state.snapshot || !Array.isArray(state.snapshot.samples)) return;
+    if (typeof doc.createElement !== "function") return;
+    const samples = state.snapshot.samples;
+    const startIdx = Math.max(
+      0,
+      samples.findIndex((s) => s.time.getTime() >= activeMs - 3600000)
+    );
+    const slice = samples.slice(startIdx, startIdx + 24);
+    timelineEl.textContent = "";
+    const frag = doc.createDocumentFragment ? doc.createDocumentFragment() : timelineEl;
+    const utcOff = state.snapshot.utcOffsetSeconds || 0;
+    for (const sample of slice) {
+      const ms = sample.time.getTime();
+      const cloud = Number.isFinite(sample.cloudCover) ? Math.round(sample.cloudCover) : null;
+      const rating = classifyClarity(sample);
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      const isSelected = Math.abs(ms - activeMs) < 30 * 60000;
+      btn.className = `timeline-hour${rating ? ` is-${rating.code}` : ""}${isSelected ? " is-active" : ""}`;
+      btn.dataset.timeMs = String(ms);
+      const totalMins = Math.floor((ms + utcOff * 1000) / MINUTE_MS);
+      const hr = ((Math.floor(totalMins / 60) % 24) + 24) % 24;
+      const hrLabel = String(hr).padStart(2, "0");
+      const bar = doc.createElement("span");
+      bar.className = "timeline-bar";
+      bar.style.height = `${cloud === null ? 0 : Math.max(8, cloud)}%`;
+      const lbl = doc.createElement("span");
+      lbl.className = "timeline-label";
+      lbl.textContent = hrLabel;
+      btn.setAttribute(
+        "aria-label",
+        `${formatWallClockAmPm(ms, utcOff)}: ${cloud === null ? "no data" : `${cloud}% cloud cover`}`
+      );
+      btn.setAttribute("title", `${formatWallClockAmPm(ms, utcOff)} — ${cloud === null ? "—" : `${cloud}% clouds`}`);
+      btn.setAttribute("aria-pressed", isSelected ? "true" : "false");
+      btn.appendChild(bar);
+      btn.appendChild(lbl);
+      frag.appendChild(btn);
+    }
+    if (frag !== timelineEl) timelineEl.appendChild(frag);
+  }
+
+  function onTimelineClick(event) {
+    if (!timelineEl || state.destroyed) return;
+    const target = event && event.target && typeof event.target.closest === "function"
+      ? event.target.closest("button[data-time-ms]")
+      : null;
+    if (!target) return;
+    const ms = Number(target.dataset.timeMs);
+    if (!Number.isFinite(ms)) return;
+    win.dispatchEvent(
+      new win.CustomEvent("timeselectrequest", { detail: { targetTime: new Date(ms) } })
+    );
   }
 
   function renderUnavailable() {
@@ -644,6 +778,8 @@ export function createSkyClarityCard({
     setLayer(els.midFill, els.midValue, null);
     setLayer(els.highFill, els.highValue, null);
     els.strip.textContent = composeClarityStrip({});
+    if (dewSeeingEl) dewSeeingEl.textContent = "DEW SPREAD \u2014 \u00B7 EST. SEEING \u2014";
+    if (timelineEl) timelineEl.textContent = "";
   }
 
   function restoreStandby() {
@@ -655,18 +791,24 @@ export function createSkyClarityCard({
       el.hidden = snapshot.hidden;
       if (el.style && typeof el.style === "object") el.style.width = "";
     }
+    if (dewSeeingEl) dewSeeingEl.textContent = "DEW SPREAD \u2014 \u00B7 EST. SEEING \u2014";
+    if (timelineEl) timelineEl.textContent = "";
   }
 
   function refresh() {
+    if (state.destroyed) return;
     clearRetryTimer();
     if (!state.observer) return;
+    const token = ++state.requestToken;
     feed
       .getWeather(state.observer.lat, state.observer.lon)
       .then((snapshot) => {
+        if (state.destroyed || token !== state.requestToken) return;
         state.snapshot = snapshot;
         renderView();
       })
       .catch(() => {
+        if (state.destroyed || token !== state.requestToken) return;
         renderUnavailable();
         armRetry();
       });
@@ -679,11 +821,17 @@ export function createSkyClarityCard({
       !Number.isFinite(record.lat) ||
       !Number.isFinite(record.lon)
     ) {
+      state.requestToken += 1;
       state.observer = null;
       state.snapshot = null;
       restoreStandby();
       return;
     }
+    const changed =
+      !state.observer ||
+      state.observer.lat !== record.lat ||
+      state.observer.lon !== record.lon;
+    if (changed) state.snapshot = null;
     state.observer = { lat: record.lat, lon: record.lon };
     refresh();
   }
@@ -706,6 +854,9 @@ export function createSkyClarityCard({
 
   const intervalId = win.setInterval(tick, pollMs);
   win.addEventListener("locationchange", onLocationChange);
+  if (timelineEl && typeof timelineEl.addEventListener === "function") {
+    timelineEl.addEventListener("click", onTimelineClick);
+  }
 
   applyLocation(loadStoredLocation());
 
@@ -714,9 +865,13 @@ export function createSkyClarityCard({
     applyLocation,
     applyTimeChange,
     destroy() {
+      state.destroyed = true;
       clearRetryTimer();
       win.clearInterval(intervalId);
       win.removeEventListener("locationchange", onLocationChange);
+      if (timelineEl && typeof timelineEl.removeEventListener === "function") {
+        timelineEl.removeEventListener("click", onTimelineClick);
+      }
     },
     getTime
   };

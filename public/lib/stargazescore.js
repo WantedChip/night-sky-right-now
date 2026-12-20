@@ -8,6 +8,18 @@ export const MOON_WEIGHT = 0.3;
 export const TWILIGHT_WEIGHT = 0.2;
 export const BORTLE_WEIGHT = 0.1;
 export const DEFAULT_BORTLE_CLASS = 5;
+export const SETTINGS_STORAGE_KEY = "nightsky_settings";
+export const BORTLE_LABELS = {
+  1: "Excellent dark site",
+  2: "Typical dark site",
+  3: "Rural sky",
+  4: "Rural / suburban transition",
+  5: "Suburban sky",
+  6: "Bright suburban sky",
+  7: "Suburban / urban transition",
+  8: "City sky",
+  9: "Inner-city sky"
+};
 export const EXCELLENT_MIN_SCORE = 80;
 export const GOOD_MIN_SCORE = 60;
 export const FAIR_MIN_SCORE = 40;
@@ -88,6 +100,124 @@ export function classifyVerdict(score) {
   if (!Number.isFinite(score)) return null;
   const verdict = VERDICT_LADDER.find((band) => score >= band.min);
   return { ...verdict };
+}
+
+export function sanitizeBortleClass(value) {
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < 1 || num > 9) return DEFAULT_BORTLE_CLASS;
+  return num;
+}
+
+export function describeBortleClass(cls) {
+  const safe = sanitizeBortleClass(cls);
+  return `Bortle ${safe} — ${BORTLE_LABELS[safe]}`;
+}
+
+export function loadBortleClass(storage = null) {
+  try {
+    const store = storage || (typeof localStorage !== "undefined" ? localStorage : null);
+    if (!store) return DEFAULT_BORTLE_CLASS;
+    const raw = store.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_BORTLE_CLASS;
+    const parsed = JSON.parse(raw);
+    return sanitizeBortleClass(parsed?.bortleClass);
+  } catch {
+    return DEFAULT_BORTLE_CLASS;
+  }
+}
+
+export function saveBortleClass(bortleClass, storage = null) {
+  const clean = sanitizeBortleClass(bortleClass);
+  try {
+    const store = storage || (typeof localStorage !== "undefined" ? localStorage : null);
+    if (!store) return clean;
+    let existing = {};
+    try {
+      const raw = store.getItem(SETTINGS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") existing = parsed;
+      }
+    } catch {
+    }
+    store.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ ...existing, bortleClass: clean }));
+  } catch {
+  }
+  return clean;
+}
+
+export function findBestObservingWindow(samples, startMs, endMs, observer, bortleClass = DEFAULT_BORTLE_CLASS) {
+  if (!observer || !Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+    return null;
+  }
+  const stepMs = 30 * MINUTE_MS;
+  const rows = [];
+  for (let ms = startMs; ms <= endMs; ms += stepMs) {
+    let sunAlt = null;
+    let moon = null;
+    try {
+      sunAlt = getBodyPosition("Sun", new Date(ms), observer).altitude;
+      moon = getMoonData(new Date(ms), observer);
+    } catch {
+      continue;
+    }
+    const cloud = Array.isArray(samples) && samples.length ? sampleCloudAt(samples, ms) : null;
+    const res = computeStargazeScore({
+      cloudCoverPct: cloud,
+      illuminationFraction: moon ? moon.illuminationFraction : null,
+      moonAltitudeDeg: moon ? moon.altitude : null,
+      sunAltitudeDeg: sunAlt,
+      bortleClass
+    });
+    if (res) rows.push({ ms, score: res.score });
+  }
+  if (!rows.length) return null;
+  let peakScore = -1;
+  for (const row of rows) if (row.score > peakScore) peakScore = row.score;
+  const threshold = Math.max(0, peakScore - 5);
+  let bestStart = rows[0].ms;
+  let bestEnd = rows[0].ms;
+  let bestLen = -1;
+  let curStart = null;
+  let curEnd = null;
+  let curPeak = -1;
+  let bestPeak = peakScore;
+  for (const row of rows) {
+    if (row.score >= threshold) {
+      if (curStart === null) {
+        curStart = row.ms;
+        curPeak = row.score;
+      } else if (row.score > curPeak) {
+        curPeak = row.score;
+      }
+      curEnd = row.ms;
+    } else if (curStart !== null) {
+      const len = curEnd - curStart;
+      if (curPeak > bestPeak || (curPeak === bestPeak && len > bestLen)) {
+        bestPeak = curPeak;
+        bestLen = len;
+        bestStart = curStart;
+        bestEnd = curEnd;
+      }
+      curStart = null;
+      curEnd = null;
+      curPeak = -1;
+    }
+  }
+  if (curStart !== null) {
+    const len = curEnd - curStart;
+    if (bestLen < 0 || curPeak > bestPeak || (curPeak === bestPeak && len > bestLen)) {
+      bestPeak = curPeak;
+      bestLen = len;
+      bestStart = curStart;
+      bestEnd = curEnd;
+    }
+  }
+  return {
+    start: new Date(bestStart),
+    end: new Date(bestEnd + stepMs),
+    score: bestPeak
+  };
 }
 
 export function computeStargazeScore({
@@ -311,6 +441,8 @@ export function createStargazeScoreCard({
   if (Object.values(els).some((el) => !el)) return null;
   const passBadge = byId("iss-cloud-badge");
   const auroraBadge = byId("aurora-cloud-badge");
+  const bestWindowEl = byId("score-best-window");
+  const bortleSelect = byId("bortle-select");
 
   const standby = new Map();
   for (const [key, el] of Object.entries(els)) {
@@ -327,9 +459,13 @@ export function createStargazeScoreCard({
     snapshot: null,
     aurora: null,
     selectedPass: null,
+    bortleClass: loadBortleClass(),
     passBadgeKey: "",
-    auroraBadgeKey: ""
+    auroraBadgeKey: "",
+    destroyed: false,
+    requestToken: 0
   };
+  if (bortleSelect) bortleSelect.value = String(state.bortleClass);
 
   function momentMs() {
     const moment = getTime();
@@ -403,7 +539,8 @@ export function createStargazeScoreCard({
       cloudCoverPct: cloudPercent,
       illuminationFraction,
       moonAltitudeDeg,
-      sunAltitudeDeg: sunAltitude
+      sunAltitudeDeg: sunAltitude,
+      bortleClass: state.bortleClass
     });
     els.hero.textContent = result ? String(result.score) : "\u2014";
     if (result) {
@@ -430,8 +567,38 @@ export function createStargazeScoreCard({
       illuminationFraction,
       sunAltitudeDeg: sunAltitude,
       cloudPercent,
-      bortleClass: DEFAULT_BORTLE_CLASS
+      bortleClass: state.bortleClass
     });
+    if (bestWindowEl) {
+      let winText = "Best window tonight: —";
+      try {
+        const baseMid = localMidnight(nowMs);
+        let tw = getTwilightWindows(new Date(baseMid), observer);
+        let dusk = tw.astronomicalDusk || tw.nauticalDusk || tw.sunset;
+        let nextTw = getTwilightWindows(new Date(baseMid + DAY_MS), observer);
+        let dawn = nextTw.astronomicalDawn || nextTw.nauticalDawn || nextTw.sunrise;
+        if (dusk && dawn && dawn.getTime() <= nowMs) {
+          dusk = nextTw.astronomicalDusk || nextTw.nauticalDusk || nextTw.sunset;
+          const afterTw = getTwilightWindows(new Date(baseMid + 2 * DAY_MS), observer);
+          dawn = afterTw.astronomicalDawn || afterTw.nauticalDawn || afterTw.sunrise;
+        }
+        if (dusk && dawn && dawn.getTime() > dusk.getTime()) {
+          const samples = state.snapshot ? state.snapshot.samples : null;
+          const best = findBestObservingWindow(
+            samples,
+            dusk.getTime(),
+            dawn.getTime(),
+            observer,
+            state.bortleClass
+          );
+          if (best) {
+            winText = `Best window tonight: ${formatAmPmClock(best.start)} – ${formatAmPmClock(best.end)} (Score ${best.score})`;
+          }
+        }
+      } catch {
+      }
+      bestWindowEl.textContent = winText;
+    }
   }
 
   function renderPassBadge() {
@@ -516,17 +683,21 @@ export function createStargazeScoreCard({
       state.auroraBadgeKey = "";
       hideBadge(auroraBadge);
     }
+    if (bestWindowEl) bestWindowEl.textContent = "Best window tonight: —";
   }
 
   function refresh() {
-    if (!state.record) return;
+    if (state.destroyed || !state.record) return;
+    const token = ++state.requestToken;
     weatherFeed
       .getWeather(state.record.lat, state.record.lon)
       .then((snapshot) => {
+        if (state.destroyed || token !== state.requestToken) return;
         state.snapshot = snapshot;
         renderAll();
       })
       .catch(() => {
+        if (state.destroyed || token !== state.requestToken) return;
         state.snapshot = null;
         renderAll();
       });
@@ -534,10 +705,12 @@ export function createStargazeScoreCard({
       auroraFeed
         .getSpaceWeather()
         .then((data) => {
+          if (state.destroyed || token !== state.requestToken) return;
           state.aurora = data;
           renderAuroraBadge();
         })
         .catch(() => {
+          if (state.destroyed || token !== state.requestToken) return;
           state.aurora = null;
           renderAuroraBadge();
         });
@@ -551,12 +724,18 @@ export function createStargazeScoreCard({
       !Number.isFinite(record.lat) ||
       !Number.isFinite(record.lon)
     ) {
+      state.requestToken += 1;
       state.record = null;
       state.snapshot = null;
       state.aurora = null;
       restoreStandby();
       return;
     }
+    const changed =
+      !state.record ||
+      state.record.lat !== record.lat ||
+      state.record.lon !== record.lon;
+    if (changed) state.snapshot = null;
     state.record = { lat: record.lat, lon: record.lon, elevation: record.elevation };
     refresh();
   }
@@ -582,8 +761,21 @@ export function createStargazeScoreCard({
     applyLocation(event && event.detail ? event.detail : null);
   }
 
+  function onBortleChange(event) {
+    const val = event && event.target ? event.target.value : null;
+    state.bortleClass = saveBortleClass(val);
+    if (bortleSelect) bortleSelect.value = String(state.bortleClass);
+    if (state.record) renderScore();
+    win.dispatchEvent(
+      new win.CustomEvent("bortlechange", { detail: { bortleClass: state.bortleClass } })
+    );
+  }
+
   const intervalId = win.setInterval(tick, pollMs);
   win.addEventListener("locationchange", onLocationChange);
+  if (bortleSelect && typeof bortleSelect.addEventListener === "function") {
+    bortleSelect.addEventListener("change", onBortleChange);
+  }
 
   applyLocation(loadStoredLocation());
 
@@ -592,9 +784,14 @@ export function createStargazeScoreCard({
     applyLocation,
     applyTimeChange,
     setSelectedPass,
+    getBortleClass: () => state.bortleClass,
     destroy() {
+      state.destroyed = true;
       win.clearInterval(intervalId);
       win.removeEventListener("locationchange", onLocationChange);
+      if (bortleSelect && typeof bortleSelect.removeEventListener === "function") {
+        bortleSelect.removeEventListener("change", onBortleChange);
+      }
     },
     getTime
   };
