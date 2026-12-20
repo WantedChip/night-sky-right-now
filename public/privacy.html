@@ -2,6 +2,7 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8">
+  <script src="./scotopic-boot.js"></script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Privacy Policy and Data Transparency for Night Sky Right Now — client-side architecture, zero server tracking, local storage inventory, and third-party API disclosures.">
   <meta name="color-scheme" content="dark">
@@ -19,9 +20,9 @@
 <body>
   <a class="skip-link" href="#main-content">Skip to privacy policy content</a>
 
-  <header class="app-header">
+  <header class="app-header app-header--legal">
     <div class="container app-header-inner">
-      <h1 class="brand-heading">
+      <div class="brand-heading">
         <a class="brand" href="./index.html">
           <svg class="icon brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
             <circle cx="12" cy="12" r="9"></circle>
@@ -30,7 +31,7 @@
           </svg>
           <span class="brand-name">Night Sky <span class="brand-sub">Right Now</span></span>
         </a>
-      </h1>
+      </div>
       <div class="header-actions">
         <a href="./index.html" class="btn">[ ← Back to Sky Chart ]</a>
         <button type="button" id="scotopic-toggle" class="btn" aria-pressed="false">
@@ -258,12 +259,6 @@
     </div>
   </footer>
 
-  <script type="module">
-    import { initScotopicToggle, initClearDataButton } from "./app.js";
-    if (typeof document !== "undefined") {
-      initScotopicToggle(document, window);
-      initClearDataButton(document, window);
-    }
-  </script>
+  <script type="module" src="./legal.js"></script>
 </body>
 </html>

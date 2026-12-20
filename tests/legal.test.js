@@ -159,13 +159,21 @@ test("index.html footer links privacy.html, terms.html and includes clear-data-b
 });
 
 test("both legal pages link back to index.html and include scotopic and clear-data hooks", () => {
+  const legalJs = fs.readFileSync(path.join(publicDir, "legal.js"), "utf-8");
+  assert.match(legalJs, /initScotopicToggle/, "legal.js must initialize scotopic toggle");
+  assert.match(legalJs, /initClearDataButton/, "legal.js must initialize clear data button");
+  assert.ok(REQUIRED_ASSETS.includes("/legal.js"), "sw.js REQUIRED_ASSETS must include /legal.js");
+  assert.ok(REQUIRED_ASSETS.includes("/scotopic-boot.js"), "sw.js REQUIRED_ASSETS must include /scotopic-boot.js");
+
   for (const [name, doc] of [["privacy.html", privacyHtml], ["terms.html", termsHtml]]) {
     assert.match(doc, /href="\.\/index\.html"|href="\/"/, `${name} must link back to main sky chart`);
     assert.match(doc, /id="scotopic-toggle"/, `${name} must provide scotopic toggle`);
     assert.match(doc, /id="clear-data-btn"/, `${name} must provide clear data button in footer`);
-    assert.match(doc, /initScotopicToggle/, `${name} script must initialize scotopic toggle`);
-    assert.match(doc, /initClearDataButton/, `${name} script must initialize clear data button`);
+    assert.match(doc, /<script src="\.\/scotopic-boot\.js"><\/script>/, `${name} must load CSP-safe scotopic boot script`);
+    assert.match(doc, /<script type="module" src="\.\/legal\.js"><\/script>/, `${name} must load CSP-safe external legal.js`);
+    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(doc), `${name} must not contain inline scripts blocked by CSP script-src 'self'`);
   }
+  assert.ok(!termsHtml.includes("$V_{\\text{mag}}"), "terms.html must not contain raw LaTeX markup");
 });
 
 test("styles.css provides styles for legal layout, notices, tables, and footer clear button", () => {

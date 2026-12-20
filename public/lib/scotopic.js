@@ -126,7 +126,13 @@ export function createScotopicController(
   const button = doc.getElementById("scotopic-toggle");
   if (!button) return null;
   const opts = (options && options.scotopic) ? options.scotopic : (options || {});
-  const storage = opts.storage !== undefined ? opts.storage : (win?.localStorage || safeLocalStorage());
+  let defaultStorage = null;
+  try {
+    defaultStorage = win?.localStorage || safeLocalStorage();
+  } catch {
+    defaultStorage = safeLocalStorage();
+  }
+  const storage = opts.storage !== undefined ? opts.storage : defaultStorage;
 
   let active = false;
   function render() {

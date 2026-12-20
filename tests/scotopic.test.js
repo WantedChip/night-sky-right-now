@@ -40,6 +40,7 @@ const {
 
 const stylesCss = fs.readFileSync(path.join(publicDir, "styles.css"), "utf8");
 const indexHtml = fs.readFileSync(path.join(publicDir, "index.html"), "utf8");
+const scotopicBootJs = fs.readFileSync(path.join(publicDir, "scotopic-boot.js"), "utf8");
 const appSource = fs.readFileSync(path.join(publicDir, "app.js"), "utf8");
 
 function extractRuleBlock(source, selector) {
@@ -693,29 +694,26 @@ describe("public/lib/scotopic.js persistence and DOM module", () => {
 });
 
 describe("anti-glare boot script in public/index.html", () => {
-  it("contains the inline anti-glare script before stylesheets and body in <head>", () => {
+  it("loads the CSP-safe external anti-glare script before stylesheets and body in <head>", () => {
     const headMatch = indexHtml.match(/<head>([\s\S]*?)<\/head>/i);
     assert.ok(headMatch, "index.html must have a <head> section");
     const headContent = headMatch[1];
 
-    const scriptMatch = headContent.match(/<script>([\s\S]*?)<\/script>/);
-    assert.ok(scriptMatch, "head must contain an inline anti-glare script");
-    const scriptCode = scriptMatch[1];
+    const scriptTag = '<script src="./scotopic-boot.js"></script>';
+    assert.ok(headContent.includes(scriptTag), "head must load external scotopic-boot.js");
+    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>/i.test(indexHtml), "index.html must not contain inline scripts blocked by CSP script-src 'self'");
 
-    assert.match(scriptCode, /localStorage\.getItem\(['"]nightsky_scotopic['"]\)\s*===\s*['"]true['"]/);
-    assert.match(scriptCode, /document\.documentElement\.classList\.add\(['"]scotopic-mode['"]\)/);
-    assert.match(scriptCode, /document\.documentElement\.setAttribute\(['"]data-theme['"],\s*['"]scotopic['"]\)/);
-    assert.match(scriptCode, /try\s*\{[\s\S]*?\}\s*catch\s*\(e?\)\s*\{\}/);
+    assert.match(scotopicBootJs, /localStorage\.getItem\(['"]nightsky_scotopic['"]\)\s*===\s*['"]true['"]/);
+    assert.match(scotopicBootJs, /document\.documentElement\.classList\.add\(['"]scotopic-mode['"]\)/);
+    assert.match(scotopicBootJs, /document\.documentElement\.setAttribute\(['"]data-theme['"],\s*['"]scotopic['"]\)/);
+    assert.match(scotopicBootJs, /try\s*\{[\s\S]*?\}\s*catch\s*\(e?\)\s*\{\}/);
 
-    const scriptIndex = headContent.indexOf("<script>");
+    const scriptIndex = headContent.indexOf(scriptTag);
     const stylesheetIndex = headContent.indexOf('<link rel="stylesheet"');
     assert.ok(stylesheetIndex > scriptIndex, "anti-glare script must precede stylesheet link to prevent FOUT");
   });
 
   it("immediately marks documentElement as scotopic when nightsky_scotopic is true", () => {
-    const headMatch = indexHtml.match(/<head>([\s\S]*?)<\/head>/i);
-    const scriptCode = headMatch[1].match(/<script>([\s\S]*?)<\/script>/)[1];
-
     const htmlClasses = new Set();
     const htmlAttrs = new Map([["data-theme", "dark"]]);
     const mockDocument = {
@@ -730,7 +728,7 @@ describe("anti-glare boot script in public/index.html", () => {
     };
     const mockStorage = createStorageStub({ nightsky_scotopic: "true" });
 
-    const runner = new Function("document", "localStorage", scriptCode);
+    const runner = new Function("document", "localStorage", scotopicBootJs);
     runner(mockDocument, mockStorage);
 
     assert.equal(htmlClasses.has("scotopic-mode"), true, "documentElement must gain scotopic-mode immediately");
@@ -738,9 +736,6 @@ describe("anti-glare boot script in public/index.html", () => {
   });
 
   it("leaves documentElement in dark obsidian theme when nightsky_scotopic is false or absent", () => {
-    const headMatch = indexHtml.match(/<head>([\s\S]*?)<\/head>/i);
-    const scriptCode = headMatch[1].match(/<script>([\s\S]*?)<\/script>/)[1];
-
     for (const stored of [null, "false", "0", ""]) {
       const htmlClasses = new Set();
       const htmlAttrs = new Map([["data-theme", "dark"]]);
@@ -756,7 +751,7 @@ describe("anti-glare boot script in public/index.html", () => {
       };
       const mockStorage = createStorageStub(stored !== null ? { nightsky_scotopic: stored } : {});
 
-      const runner = new Function("document", "localStorage", scriptCode);
+      const runner = new Function("document", "localStorage", scotopicBootJs);
       runner(mockDocument, mockStorage);
 
       assert.equal(htmlClasses.has("scotopic-mode"), false);
@@ -765,9 +760,6 @@ describe("anti-glare boot script in public/index.html", () => {
   });
 
   it("survives throwing localStorage (SecurityError / private browsing) without uncaught exceptions", () => {
-    const headMatch = indexHtml.match(/<head>([\s\S]*?)<\/head>/i);
-    const scriptCode = headMatch[1].match(/<script>([\s\S]*?)<\/script>/)[1];
-
     const mockDocument = {
       documentElement: {
         classList: { add: () => {} },
@@ -780,7 +772,7 @@ describe("anti-glare boot script in public/index.html", () => {
       }
     };
 
-    const runner = new Function("document", "localStorage", scriptCode);
+    const runner = new Function("document", "localStorage", scotopicBootJs);
     assert.doesNotThrow(() => runner(mockDocument, throwingStorage));
   });
 });
@@ -887,9 +879,6 @@ describe("data clearance integration with scotopic mode", () => {
   });
 
   it("subsequent boot after data wipe starts in dark obsidian mode with no scotopic class", () => {
-    const headMatch = indexHtml.match(/<head>([\s\S]*?)<\/head>/i);
-    const scriptCode = headMatch[1].match(/<script>([\s\S]*?)<\/script>/)[1];
-
     const clearedStorage = createStorageStub();
     const htmlClasses = new Set();
     const htmlAttrs = new Map([["data-theme", "dark"]]);
@@ -904,8 +893,8 @@ describe("data clearance integration with scotopic mode", () => {
       }
     };
 
-    // Execute the head boot script
-    const runner = new Function("document", "localStorage", scriptCode);
+    // Execute the external head boot script
+    const runner = new Function("document", "localStorage", scotopicBootJs);
     runner(mockDocument, clearedStorage);
 
     assert.equal(htmlClasses.has("scotopic-mode"), false, "documentElement must NOT have scotopic-mode");
